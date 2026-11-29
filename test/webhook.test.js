@@ -157,6 +157,7 @@ test("explicit /operator opens ticket and operator reply works", async () => {
     assert.equal(calls.length,2,"a newly opened ticket gets exactly one acknowledgement");
     assert.equal(calls[1].chat_id,51);
     assert.match(calls[1].text,/передано оператору/i);
+    assert.match(calls[1].text, /@akbarchina/);
     assert.equal(links.get(400), 1);
     const admin = { update_id: 201, message: { chat: { id: -100234, type: "supergroup" }, from: { id: 77 }, message_id: 999, text: "Уточните дату", reply_to_message: { message_id: 400 } } };
     assert.equal((await call(env, admin)).status, 200);
@@ -369,6 +370,7 @@ test("FAQ and AI work before operator group exists; handoff explains unavailabil
     assert.match(calls.at(-1).data.text,/HSK AI помогает/);
     assert.equal((await call(env, message(703,"/operator"))).status,200);
     assert.match(calls.at(-1).data.text,/Оператор пока недоступен/);
+    assert.match(calls.at(-1).data.text, /@akbarchina/);
     assert.ok(!calls.some(c=>c.data.chat_id===undefined && c.method==="sendMessage"));
   } finally { globalThis.fetch = original; }
 });
@@ -1906,4 +1908,30 @@ test("new support start never advertises four category choices in any localized 
     assert.doesNotMatch(COPY[lang].help,/(?:выбора раздела|интихоби бахш|бўлим танлаш)/i);
     assert.equal(Object.hasOwn(COPY[lang],"buttons"),false);
   }
+});
+
+
+test("operator contact is localized and repeated explicit requests keep one ticket", async () => {
+  const { COPY: operatorCopy } = await import("../src/content.js");
+  for (const lang of ["ru","tj","uz"]) {
+    assert.match(operatorCopy[lang].opened, /@akbarchina/);
+    assert.match(operatorCopy[lang].operatorUnavailable, /@akbarchina/);
+  }
+  const { env, tickets } = stub();
+  const calls=[];
+  const original=globalThis.fetch;
+  globalThis.fetch=async (_url,init)=>{
+    calls.push(JSON.parse(init.body));
+    return Response.json({ok:true,result:{message_id:900+calls.length}});
+  };
+  try {
+    const send=update_id=>call(env,{update_id,message:{chat:{id:51,type:"private"},from:{id:51,language_code:"ru"},message_id:update_id,text:"/operator"}});
+    assert.equal((await send(98001)).status,200);
+    assert.equal((await send(98002)).status,200);
+    assert.equal(tickets.size,1);
+    assert.equal(calls.filter(x=>x.chat_id==="-100234").length,1);
+    const replies=calls.filter(x=>x.chat_id===51);
+    assert.equal(replies.length,2);
+    assert.ok(replies.every(x=>x.text.includes("@akbarchina")));
+  } finally { globalThis.fetch=original; }
 });

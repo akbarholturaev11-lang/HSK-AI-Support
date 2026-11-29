@@ -157,9 +157,9 @@ async function forwardToOperator(env, user, ctx, message = null) {
   }
   await env.DB.prepare("UPDATE tickets SET updated_at=? WHERE id=?")
     .bind(Math.floor(Date.now() / 1000), ticket.id).run();
-  // Notify only when the ticket is first opened. Follow-up user messages
+  // Notify on opening or an explicit operator request. Ordinary follow-up messages
   // are silently copied to the operator, without "message delivered" spam.
-  if (ticket.isNew || ticket.upgraded) {
+  if (ticket.isNew || ticket.upgraded || !message) {
     await notifyUser(env, user.id, (COPY[ctx.lang] || COPY.ru).opened);
   }
 }
