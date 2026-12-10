@@ -11,6 +11,7 @@ import {createInboxStore} from "./social-inbox-store.js";
 import {verifyV2Receipt} from "./social-inbox-receipts.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {routeFor} from "./social-inbox-routes.js";
+import {persistSocialOptout} from "./social-inbox-policy.js";
 const block=reason=>({status:"blocked",reason});
 const meta=new Set(["instagram","facebook"]);
 const sameEvent=(a,b)=>!!a&&!!b&&["accountId","platform","language","channel","subjectId","eventId","providerCommentId"].every(k=>a[k]===b[k]);
@@ -60,6 +61,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     const refresh=async(e,{action,previous}={})=>{
       if(!sameEvent(e,event)||!await leaseActive())return null;
       const fresh=await readExact({route,locator,key,now:clock(),fetcher,observeHuman:true,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"});
+      if(fresh.optoutRecipient)await persistSocialOptout(env,route,fresh.optoutRecipient);
       if(fresh.status==="rate-limited")retryMs=Math.max(retryMs,fresh.retryMs??300000);
       if(fresh.status!=="exact-candidate"||!sameEvent(fresh.context.event,event)||fresh.context.recipientId!==context.recipientId||
          fresh.context.text!==context.text||JSON.stringify(fresh.context.history)!==JSON.stringify(context.history)||await paused(fresh))return null;
