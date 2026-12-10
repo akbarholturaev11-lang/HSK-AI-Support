@@ -20,7 +20,7 @@ function proofValid(p,context,now){
     Number.isSafeInteger(p.checkedAt)&&now>=p.checkedAt&&now-p.checkedAt<=30000&&
     allGates.every(k=>p.gates?.[k]===true);
 }
-export async function executeExactCandidate(env,{route,locator,key,initial,readPolicy,leaseActive,fetcher=fetch,clock=Date.now}={}){
+export async function executeExactCandidate(env,{route,locator,key,initial,readPolicy,leaseActive,fetcher=fetch,clock=Date.now,draftCache}={}){
   if(env?.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||env.SOCIAL_INBOX_EXACT_READ_ENABLED!=="true"||
      env.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED!=="true"||typeof readPolicy!=="function"||typeof leaseActive!=="function"||
      !routeFor(route?.group,route?.accountId,route?.platform)||typeof key!=="string"||!key.trim())return block("execution-unverified");
@@ -41,17 +41,26 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     if(event.channel==="dm"&&(!meta.has(event.platform)||p.eligibleConversation!==true))return block("conversation-ineligible");
     const recovery=await inspectAckRecovery(env.DB,context,secret,clock());
     if(!["new","recover"].includes(recovery.status))return block("prior-"+recovery.status);
-    const draft=recovery.status==="recover"?null:await draftSocialReply(env,{context,link:p.link,proof:p.aiProof,now:clock(),secret,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
+    let draft=null;
+    if(recovery.status!=="recover"){
+      draft=draftCache?await draftCache.get(context,p):null;
+      if(!draft){
+        draft=await draftSocialReply(env,{context,link:p.link,proof:p.aiProof,now:clock(),secret,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
+        if(draftCache&&["ai-draft","self-service-draft"].includes(draft.status))await draftCache.put(context,p,draft);
+      }
+    }
     const operatorNotification=draft?.operatorNotification;
-    const safe=(r)=>({status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.privateStatus?{privateStatus:r.privateStatus}:{}),...(r.publicStatus?{publicStatus:r.publicStatus}:{}),...(r.rateLimited?{rateLimited:true}:{}),...(operatorNotification?{operatorNotification}: {})});
+    const safe=(r)=>({status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.privateStatus?{privateStatus:r.privateStatus}:{}),...(r.publicStatus?{publicStatus:r.publicStatus}:{}),...(r.rateLimited?{rateLimited:true}:{}),...(r.warning?{warning:true}:{}),...(operatorNotification?{operatorNotification}: {})});
     const plan=(reply)=>recovery.status==="recover"?{action:"recover-private-ack",message:recovery.message}:planSupportDraft({...reply,draft,platform:event.platform,channel:event.channel});
     const planned=plan({text:context.text,link:p.link,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
     if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack"].includes(planned.action))return safe(block("no-safe-plan"));
     if(planned.action==="private-then-public-draft"&&!await prepareAckRecovery(env.DB,context,secret,draft.language,clock()))return safe(block("recovery-state-unavailable"));
     // Re-read the exact source before each action. Never call the AI again to compare plans.
+    let retryMs=0;
     const refresh=async(e,{action,previous}={})=>{
       if(!sameEvent(e,event)||!await leaseActive())return null;
       const fresh=await readExact({route,locator,key,now:clock(),fetcher,observeHuman:true,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"});
+      if(fresh.status==="rate-limited")retryMs=Math.max(retryMs,fresh.retryMs??300000);
       if(fresh.status!=="exact-candidate"||!sameEvent(fresh.context.event,event)||fresh.context.recipientId!==context.recipientId||
          fresh.context.text!==context.text||JSON.stringify(fresh.context.history)!==JSON.stringify(context.history)||await paused(fresh))return null;
       const policy=await readPolicy(fresh.context,{stage:"send",action,previous});
@@ -73,6 +82,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true,leaseActive});
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
-    return {...safe(result),...(pendingAck?{pendingAck:true}:{})};
+    const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";
+    return {...safe(result),...(pendingAck?{pendingAck:true}:{}),...(retryRead?{retryRead:true,retryMs}: {})};
   }catch{return block("execution-unavailable");}
 }
