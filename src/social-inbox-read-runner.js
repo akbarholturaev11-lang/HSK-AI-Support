@@ -79,9 +79,9 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
     if(q?.success!==true)throw Error("read guard unavailable");
   }
 }
-export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,operatorTelegram,readPolicy}={}){
+export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,operatorTelegram,readPolicy,excludeAccountIds=[]}={}){
   if(!enabled(env))return {status:"disabled"};
-  const p=createPendingStore(env.DB),now=clock(),item=await p.claim(now);
+  const p=createPendingStore(env.DB),now=clock(),item=await p.claim(now,{excludeAccountIds});
   if(!item)return {status:"empty"};
   let result={status:"disabled"},outcome="review";
   try{
@@ -107,9 +107,16 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
 // Drain a bounded batch in the existing cron only. Per-event and credential-group
 // leases/cooldown remain authoritative. No unbounded loop or new scheduler.
 export async function drainPendingReads(env,{clock=Date.now,fetcher=fetch,operatorTelegram,readPolicy,start=clock()}={}){
+  if(!enabled(env))return {processed:0};
   let processed=0;
   for(let i=0;i<12&&clock()-start<15000;i++){
-    const r=await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
+    // One blocked credential must not starve other accounts behind its backlog.
+    const held=await env.DB.prepare("SELECT credential_group FROM social_inbox_read_guard WHERE until_at>?").bind(clock()).all();
+    if(held?.success!==true||!Array.isArray(held.results))throw Error("read guard unavailable");
+    const groups=new Set(held.results.map(x=>x.credential_group));
+    const excludeAccountIds=ROUTES.filter(x=>groups.has(x.group)).map(x=>x.accountId);
+    if(clock()-start>=15000)break;
+    const r=await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy,excludeAccountIds});
     if(r.status==="empty"||r.status==="disabled")break;
     processed++;
   }
