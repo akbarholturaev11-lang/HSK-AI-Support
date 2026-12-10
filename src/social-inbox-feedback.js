@@ -8,7 +8,7 @@ import {detectReplyLanguage} from "./language.js";
 const day=86400000;
 const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const topics=new Set(["unknown","download","install","pricing","product","positive","education-review","price-objection","technical-issue","private-payment-account","payments","subscriptions","accounts","android","pwa","telegram","general"]);
-const statuses=new Set(["exact-candidate","answered","superseded","skipped","human-paused","reply-verified","execution-review","ack-pending","policy-pending","partial","schema","permission","rate-limited","retry","not-found","debounce-wait","cooldown","disabled","unknown"]);
+const statuses=new Set(["exact-candidate","answered","superseded","skipped","human-paused","opted-out","reply-verified","execution-review","ack-pending","policy-pending","partial","schema","permission","rate-limited","retry","not-found","debounce-wait","cooldown","disabled","unknown"]);
 const status=x=>statuses.has(x)?x:"unknown";
 export function feedbackTopic(context,defaultLanguage){
  if(typeof context?.text!=="string"||!context.text.trim()||context.text.length>600)return {topic:"unknown",language:defaultLanguage};
@@ -54,7 +54,7 @@ export async function buildFeedbackReport(db,{endAt,days=1}={}){
    FROM social_inbox_events WHERE scope IN (SELECT scope FROM social_inbox_feedback WHERE received_at>=? AND received_at<?) GROUP BY scope)
    SELECT f.platform,f.language,f.channel,f.topic,COUNT(*) AS observed_events,SUM(f.eligible) AS exact_candidates,
    SUM(CASE WHEN f.outcome='answered' THEN 1 ELSE 0 END) AS previously_answered,
-   SUM(CASE WHEN f.outcome IN ('human-paused','execution-review','policy-pending','partial','schema','permission','unknown') THEN 1 ELSE 0 END) AS review_or_blocked,
+   SUM(CASE WHEN f.outcome IN ('human-paused','opted-out','execution-review','policy-pending','partial','schema','permission','unknown') THEN 1 ELSE 0 END) AS review_or_blocked,
    SUM(COALESCE(a.public_sent,0)) AS verified_public,SUM(COALESCE(a.dm_sent,0)) AS verified_dm,SUM(COALESCE(a.unresolved,0)) AS unresolved_actions
    FROM social_inbox_feedback f LEFT JOIN actions a ON a.scope=f.scope WHERE f.received_at>=? AND f.received_at<? GROUP BY f.platform,f.language,f.channel,f.topic ORDER BY f.platform,f.language,f.channel,f.topic`).bind(startAt,endAt,startAt,endAt).all();
  if(rows?.success!==true||!Array.isArray(rows.results))throw Error("feedback unavailable");
