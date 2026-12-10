@@ -53,8 +53,8 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}=
   }catch{return {status:"uncertain"};}
 }
 // Only server-side callbacks are accepted. No external user-supplied gates or raw provider results in output.
-export async function executeReply({event,store,secret,key,refresh,verifyReceipt,fetcher=fetch,clock=Date.now,enabled=false}={}){
-  if(enabled!==true||!store?.reserve||!store?.settle||typeof refresh!=="function"||typeof verifyReceipt!=="function"||
+export async function executeReply({event,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false}={}){
+  if(enabled!==true||!store?.reserve||!store?.settle||typeof refresh!=="function"||typeof verifyReceipt!=="function"||typeof planFor!=="function"||
      !event||![event.accountId,event.subjectId,event.eventId].every(validId))return blocked("runtime-unverified");
   if(!publicPlatforms.has(event.platform)||!["comment","dm"].includes(event.channel)||typeof key!=="string"||!key.trim()||
      typeof secret!=="string"||encoder.encode(secret).length<32)return blocked("invalid-route");
@@ -62,24 +62,25 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
   const sameEvent=e=>e?.accountId===event.accountId&&e.subjectId===event.subjectId&&e.eventId===event.eventId&&e.platform===event.platform&&e.channel===event.channel&&e.language===event.language&&e.providerCommentId===event.providerCommentId;
   const base=await refresh(event);
   if(!sameEvent(base?.event)||base?.gates?.freshCandidate!==true)return blocked("fresh-context-unverified");
-  const plan=planReply({...base.reply,language:event.language,platform:event.platform,channel:event.channel});
+  const plan=planFor({...base.reply,language:event.language,platform:event.platform,channel:event.channel});
   if(!["private-then-public-draft","public-draft","dm-draft"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
   async function step(action,message,receiptType,original){
     // Re-read exact candidate, cutover, permissions, aggregate usage and opt-out immediately before each reservation.
     const fresh=await refresh(event,{action,previous:original?.status});
     if(!sameEvent(fresh?.event)||fresh?.gates?.freshCandidate!==true)return blocked("fresh-context-unverified");
     // If inbound content changed after planning, do not send a stale answer.
-    const again=planReply({...fresh.reply,language:event.language,platform:event.platform,channel:event.channel});
+    const again=planFor({...fresh.reply,language:event.language,platform:event.platform,channel:event.channel});
     if(JSON.stringify(again)!==JSON.stringify(plan))return blocked("draft-changed");
     const ids=await eventIdentity(event,action,secret);
     const threadKey=await socialThreadKey(event,secret);
-    const r=await store.reserve({...ids,action,now:clock(),usage:fresh.usage,gates:fresh.gates,receiptType,threadKey});
+    const attemptStartedAt=clock();
+    const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey});
     if(r.status!=="reserved")return blocked("reservation-denied");
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
     const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});
     let evidence=null;
     if(sent.status==="receipt-candidate"){
-      try{evidence=await verifyReceipt({event,action,receiptId:sent.receiptId,message});}catch{}
+      try{evidence=await verifyReceipt({event,action,receiptId:sent.receiptId,message,attemptStartedAt});}catch{}
     }
     const ok=evidence?.verified===true&&evidence.status==="verified-sent"&&evidence.receiptId===sent.receiptId&&sameEvent(evidence.event)&&evidence.action===action;
     const status=ok?"verified-sent":"uncertain";

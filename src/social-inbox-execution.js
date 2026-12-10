@@ -1,0 +1,66 @@
+// Single staged composition of exact GET -> Support draft -> D1 reserve -> V2 send -> independent receipt.
+// This module has no public route, no env-based attestation shortcut and no live policy reader.
+// Only a trusted server integration may supply the proof reader and active lease check.
+import {readExact} from "./social-inbox-exact-read.js";
+import {draftSocialReply} from "./social-inbox-ai.js";
+import {planSupportDraft} from "./social-inbox-intent.js";
+import {executeReply} from "./social-inbox-send.js";
+import {createInboxStore} from "./social-inbox-store.js";
+import {verifyV2Receipt} from "./social-inbox-receipts.js";
+import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
+import {routeFor} from "./social-inbox-routes.js";
+const block=reason=>({status:"blocked",reason});
+const meta=new Set(["instagram","facebook"]);
+const sameEvent=(a,b)=>!!a&&!!b&&["accountId","platform","language","channel","subjectId","eventId","providerCommentId"].every(k=>a[k]===b[k]);
+const allGates=["enabled","accountVerified","nativeOverlapCleared","freshCandidate","writePermissionVerified","afterCutover","otherSendersCoordinated"];
+function proofValid(p,context,now){
+  return !!p&&sameEvent(p.event,context.event)&&p.recipientId===context.recipientId&&p.optedOut===false&&
+    Number.isSafeInteger(p.checkedAt)&&now>=p.checkedAt&&now-p.checkedAt<=30000&&
+    allGates.every(k=>p.gates?.[k]===true);
+}
+export async function executeExactCandidate(env,{route,locator,key,initial,readPolicy,leaseActive,fetcher=fetch,clock=Date.now}={}){
+  if(env?.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||env.SOCIAL_INBOX_EXACT_READ_ENABLED!=="true"||
+     env.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED!=="true"||typeof readPolicy!=="function"||typeof leaseActive!=="function"||
+     !routeFor(route?.group,route?.accountId,route?.platform)||typeof key!=="string"||!key.trim())return block("execution-unverified");
+  if(!["comment","dm"].includes(locator?.kind)||initial?.status!=="exact-candidate")return block("exact-candidate-required");
+  const context=initial.context,event=context?.event,secret=env.SOCIAL_INBOX_EVENT_HMAC_SECRET;
+  if(!event||event.accountId!==route.accountId||event.platform!==route.platform||event.language!==route.language||
+     event.subjectId!==locator.subjectId||event.eventId!==locator.eventId||event.channel!==locator.kind||
+     typeof context.recipientId!=="string"||!context.recipientId.trim())return block("context-scope");
+  try{
+    if(!await leaseActive())return block("lease-expired");
+    const thread=await socialThreadKey(event,secret),control=createHumanControl(env.DB);
+    const paused=async observation=>Number.isSafeInteger(observation?.humanAt)?(await control.observeHuman(thread,observation.humanAt)).paused:(await control.state(thread)).paused;
+    if(await paused(initial))return block("human-paused");
+    const p=await readPolicy(context,{stage:"draft"});
+    if(!proofValid(p,context,clock()))return block("policy-unverified");
+    if(event.channel==="dm"&&(!meta.has(event.platform)||p.eligibleConversation!==true))return block("conversation-ineligible");
+    const draft=await draftSocialReply(env,{context,link:p.link,proof:p.aiProof,now:clock(),secret,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
+    const operatorNotification=draft.operatorNotification;
+    const safe=(r)=>({status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.privateStatus?{privateStatus:r.privateStatus}:{}),...(r.publicStatus?{publicStatus:r.publicStatus}:{}),...(r.rateLimited?{rateLimited:true}:{}),...(operatorNotification?{operatorNotification}: {})});
+    const plan=(reply)=>planSupportDraft({...reply,draft,platform:event.platform,channel:event.channel});
+    if(!["private-then-public-draft","public-draft","dm-draft"].includes(plan({text:context.text,link:p.link,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true}).action))return safe(block("no-safe-plan"));
+    // Re-read the exact source before each action. Never call the AI again to compare plans.
+    const refresh=async(e,{action,previous}={})=>{
+      if(!sameEvent(e,event)||!await leaseActive())return null;
+      const fresh=await readExact({route,locator,key,now:clock(),fetcher,observeHuman:true});
+      if(fresh.status!=="exact-candidate"||!sameEvent(fresh.context.event,event)||fresh.context.recipientId!==context.recipientId||
+         fresh.context.text!==context.text||JSON.stringify(fresh.context.history)!==JSON.stringify(context.history)||await paused(fresh))return null;
+      const policy=await readPolicy(fresh.context,{stage:"send",action,previous});
+      if(!proofValid(policy,fresh.context,clock())||!await leaseActive())return null;
+      return {event,gates:policy.gates,usage:policy.usage,reply:{text:fresh.context.text,link:policy.link,eligiblePrivateReply:policy.eligiblePrivateReply===true,eligibleConversation:policy.eligibleConversation===true}};
+    };
+    // Receipt is independently read. Private comment conversation ID must come from a fresh trusted resolver.
+    const verifyReceipt=async args=>{
+      let conversationId;
+      if(args.action==="comment-private"){
+        const receiptPolicy=await readPolicy(context,{stage:"receipt",action:args.action,receiptId:args.receiptId});
+        if(!proofValid(receiptPolicy,context,clock())||receiptPolicy.conversationVerified!==true)return null;
+        conversationId=receiptPolicy.conversationId;
+      }
+      return verifyV2Receipt({...args,key,fetcher,recipientId:context.recipientId,conversationId,now:clock()});
+    };
+    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true});
+    return safe(result);
+  }catch{return block("execution-unavailable");}
+}
