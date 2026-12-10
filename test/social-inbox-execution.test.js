@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {executeExactCandidate} from "../src/social-inbox-execution.js";
+import {createDraftCache} from "../src/social-inbox-draft-cache.js";
 import {readExact} from "../src/social-inbox-exact-read.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 import {socialThreadKey,createHumanControl} from "../src/social-inbox-human.js";
@@ -54,3 +55,24 @@ test("edited source cannot recover an old acknowledgement",async()=>{const f=fix
 test("expired execution claim cannot send even after successful reservation",async()=>{const f=fixture(),initial=await f.initial();const original=f.env.DB.prepare.bind(f.env.DB);let expired=false;f.env.DB.prepare=q=>{const stmt=original(q);return {bind(...args){const bound=stmt.bind(...args);if(!q.includes("INSERT INTO social_inbox_events"))return bound;return {...bound,async run(){const r=await bound.run();expired=true;return r;}};}};};await executeExactCandidate(f.env,{...f.args,initial,leaseActive:async()=>!expired});assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT status FROM social_inbox_events").get().status,"definitive-not-sent");});
 
 test("account, global or operator pause immediately after reservation prevents POST",async()=>{for(const kind of ["account","global","human"]){const f=fixture(),initial=await f.initial(),thread=await socialThreadKey(event,secret),original=f.env.DB.prepare.bind(f.env.DB);f.env.DB.prepare=q=>{const stmt=original(q);return {bind(...args){const bound=stmt.bind(...args);if(!q.includes("INSERT INTO social_inbox_events"))return bound;return {...bound,async run(){const r=await bound.run();if(kind==="account")f.db.exec("UPDATE social_inbox_account_control SET paused=1");if(kind==="global")f.db.exec("UPDATE social_inbox_control SET paused=1");if(kind==="human")f.db.prepare("INSERT INTO social_inbox_thread_control VALUES(?,1,?,'human')").run(thread,now);return r;}};}};};await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT status FROM social_inbox_events").get().status,"definitive-not-sent");}});
+
+test("transient exact recheck after actual Gemma draft reuses durable answer without second inference or send",async()=>{
+ const f=fixture("Какие уроки есть в приложении?"),initial=await f.initial();
+ for(const p of ["004_social_inbox_ingress.sql","007_social_inbox_ai_budget.sql","016_social_inbox_audit_repairs.sql"])f.db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
+ const item={event_key:"b".repeat(64),account_id:route.accountId,lease_token:"lease"};
+ f.db.prepare("INSERT INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at,status,lease_token,lease_until) VALUES(?,?,?,?,?,?,'leased',?,?)").run(item.event_key,item.account_id,"comment.received",now,now,now,item.lease_token,now+60000);
+ f.env.SOCIAL_INBOX_LOCATOR_KEY="a".repeat(64);f.env.SOCIAL_INBOX_AI_DRAFT_ENABLED="true";
+ const original=f.env.DB.prepare.bind(f.env.DB);
+ f.env.DB.prepare=q=>({bind(...args){return {...original(q).bind(...args),q,args}}});
+ f.env.DB.batch=async stmts=>{f.db.exec("BEGIN");try{const out=stmts.map(x=>({success:true,meta:{changes:Number(f.db.prepare(x.q).run(...x.args).changes)}}));f.db.exec("COMMIT");return out;}catch(e){f.db.exec("ROLLBACK");throw e;}};
+ let calls=0;
+ f.env.AI={run:async()=>{calls++;return {response:JSON.stringify({action:"answer",answer:"В приложении есть уроки HSK."})}}};
+ f.env.KB={get:async path=>({json:async()=>({topic:path.split("/")[1].replace(".json",""),source_commit:"a".repeat(40),facts:["HSK AI offers HSK lessons."]})})};
+ const aiProof={verified:true,freePlanHardLimitVerified:true,accountWideComplete:true,modelCostUpperBoundVerified:true,day:"2026-12-10",checkedAt:now,usedNeurons:0,maxNeuronsPerCall:100,socialDailyNeurons:2000,telegramReserveNeurons:3000,maxCalls:20};
+ const readPolicy=async(c,o)=>({...await f.args.readPolicy(c,o),aiProof});
+ const draftCache=createDraftCache(f.env,item,{clock:()=>now,leaseActive:async()=>true});
+ const first=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache,fetcher:async()=>({ok:false,status:429,headers:new Headers({"Retry-After":"600"})})});
+ assert.equal(first.retryRead,true);assert.equal(first.retryMs,600000);assert.equal(calls,1);assert.equal(f.writes.length,0);
+ const second=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
+ assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,2);
+});
