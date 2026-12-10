@@ -70,7 +70,7 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
    if(Number.isFinite(t)&&t<=now&&now-t<24*3600000){
     const h=await get("/conversations/"+encodeURIComponent(parent.id)+"/messages",{limit:100,sort:"sent-desc"});
     if(!page(h,100)||h.sortApplied!=="sent-desc"||!h.data.every(m=>valid(m.id)&&scope(m,route)&&m.conversationId===parent.id&&["incoming","outgoing"].includes(m.direction)&&Number.isFinite(stamp(m.createdAt))))throw {status:"schema"};
-    const rows=h.data.sort((a,b)=>stamp(b.createdAt)-stamp(a.createdAt)),m=rows[0];
+    const rows=[...h.data].sort((a,b)=>stamp(b.createdAt)-stamp(a.createdAt)),m=rows[0];
     // A validated newest-first prefix may nominate the latest inbound; exact reader must prove its safety window before sending.
     const prefixOk=!h.pagination.hasMore||(h.data.length>=2&&h.data.every((x,i)=>i===0||stamp(x.createdAt)<=stamp(h.data[i-1].createdAt))&&stamp(h.data.at(-1).createdAt)<stamp(m.createdAt));
     if(!prefixOk||!m||new Set(rows.map(x=>x.id)).size!==rows.length||rows.slice(1).some(x=>stamp(x.createdAt)===stamp(m.createdAt)))out.unknown++;
