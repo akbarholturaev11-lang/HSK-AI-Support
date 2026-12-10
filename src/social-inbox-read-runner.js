@@ -74,7 +74,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
     // Never return exact context outside this read runner or persist it in health.
     const {context,intent,humanAt,execution,writeRateLimited,optoutRecipient,...safe}=result;return safe;
   }finally{
-    const delay=result?.writeRateLimited?300000:result?.status==="rate-limited"?result.retryMs:result?.status==="permission"?300000:60000;
+    const delay=Math.max(result?.writeRateLimited||result?.status==="permission"?300000:60000,Number.isFinite(result?.retryMs)?result.retryMs:0);
     const q=await db.prepare("UPDATE social_inbox_read_guard SET until_at=? WHERE credential_group=? AND lease_token=?").bind(clock()+delay,r.group,token).run();
     if(q?.success!==true)throw Error("read guard unavailable");
   }
@@ -95,14 +95,25 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified","opted-out"].includes(result.status)?"done":["rate-limited","cooldown","debounce-wait","policy-pending"].includes(result.status)?"defer":["retry","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified","opted-out"].includes(result.status)?"done":(["rate-limited","cooldown","debounce-wait","policy-pending"].includes(result.status)||(result.status==="ack-pending"&&result.retryMs>0))?"defer":["retry","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
-  const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"?clock()+Math.max(60000,result.retryMs??300000):undefined)});
+  const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"||result.retryMs>0?clock()+Math.max(60000,result.retryMs||300000):undefined)});
   if(ok)await finishFeedback(env,{item,result,now:clock()});
   if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&!["retry-read","defer"].includes(outcome))await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   if(ok&&env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL,draft_cached_at=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   return {status:ok?result.status:"lease-expired"};
+}
+// Drain a bounded batch in the existing cron only. Per-event and credential-group
+// leases/cooldown remain authoritative. No unbounded loop or new scheduler.
+export async function drainPendingReads(env,{clock=Date.now,fetcher=fetch,operatorTelegram,readPolicy,start=clock()}={}){
+  let processed=0;
+  for(let i=0;i<12&&clock()-start<15000;i++){
+    const r=await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
+    if(r.status==="empty"||r.status==="disabled")break;
+    processed++;
+  }
+  return {processed};
 }
 export function fallbackRoutes(now){
   const buckets=[[],[],[]],groups=[new Set(),new Set(),new Set()];
@@ -122,7 +133,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
     await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL,draft_cached_at=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE draft_cipher IS NOT NULL AND (status IN ('done','review') OR draft_cached_at IS NULL OR draft_cached_at<?) LIMIT 100)").bind(start-3600000).run();
   }
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
-  await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
+  await drainPendingReads(env,{clock,fetcher,operatorTelegram,readPolicy,start});
   if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
   // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).
   for(const r of fallbackRoutes(scheduledTime).slice(0,4)){
