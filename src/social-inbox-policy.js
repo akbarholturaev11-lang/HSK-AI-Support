@@ -8,9 +8,12 @@ const meta=new Set(["instagram","facebook"]);
 const id=x=>typeof x==="string"&&x.length>0&&x.length<=512&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const integer=Number.isSafeInteger;
 const reference=x=>typeof x==="string"&&x.trim().length>0&&x.length<=512;
-const stop=/^(?:stop|unsubscribe|отписаться|стоп|не пишите(?: мне)?|дигар нанависед|нависед не|yozmang|obunani bekor qilish|ёзманг|бошқа ёзманг)[.!\s]*$/iu;
+// Match complete requests, not quoted words or educational questions. Normalize
+// punctuation/apostrophes but preserve anchored meaning; do not infer consent.
+const stop=/^(?:stop|unsubscribe|opt out|(?:please )?(?:do not|don't) (?:message|contact|text) me(?: again)?|отписаться|стоп|(?:пожалуйста )?(?:больше )?не (?:пишите|пиши|присылайте|отправляйте)(?: мне)?(?: больше)?(?: сообщения| уведомления)?(?: пожалуйста)?|(?:илтимос )?(?:дигар )?(?:ба ман )?нанависед(?: дигар)?|нависед не|(?:илтимос )?(?:менга )?(?:бошқа|бошка) ёзманг(?: илтимос)?|(?:илтимос )?ёзманг|(?:iltimos )?(?:menga )?(?:boshqa |endi )?yozmang(?: iltimos)?|obunani bekor qilish)[.!]*$/iu;
 export function isSocialOptout(text){
-  return typeof text==="string"&&text.normalize("NFKC").split(/\r?\n/).some(line=>stop.test(line.trim()));
+  if(typeof text!=="string"||text.length>600)return false;
+  return text.normalize("NFKC").split(/\r?\n/).some(line=>stop.test(line.trim().replace(/[‘’ʻʼ`]/gu,"'").replace(/[,،]+/gu," ").replace(/\s+/gu," ").trim()));
 }
 export async function persistSocialOptout(env,route,recipientId){
   if(!routeFor(route?.group,route?.accountId,route?.platform)||!id(recipientId))throw Error("invalid optout scope");
