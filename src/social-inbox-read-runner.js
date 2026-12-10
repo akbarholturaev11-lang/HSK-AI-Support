@@ -117,7 +117,7 @@ export async function drainPendingReads(env,{clock=Date.now,fetcher=fetch,operat
     const excludeAccountIds=ROUTES.filter(x=>groups.has(x.group)).map(x=>x.accountId);
     if(clock()-start>=15000)break;
     const r=await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy,excludeAccountIds});
-    if(r.status==="empty"||r.status==="disabled")break;
+    if(r.status==="empty")break; // A disabled route can be a claimed terminal item, not an empty queue.
     processed++;
   }
   return {processed};
