@@ -133,3 +133,5 @@ export function planSupportDraft({draft,text,platform,channel,eligiblePrivateRep
   if(appRelated)return {intent,action:"public-draft",message:copy.fallback};
   return {intent,action:"public-draft",message};
 }
+
+export const verifiedPrivateAck=language=>Object.hasOwn(locales,language)?locales[language].ack:null;

@@ -42,7 +42,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       // If supplied in a controlled integration, never turn a write failure into an automatic retry.
       if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
         const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock});
-        result={...result,status:execution.status==="verified-sent"?"reply-verified":"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true};
+        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true};
       }
       await alertTask; // settle before releasing the shared lease; failures do not gate the reply.
     }
@@ -72,7 +72,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});
@@ -92,6 +92,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
   if(!enabled(env))return {status:"disabled"};
   const start=clock();
   await createPendingStore(env.DB).sweep(start);
+  if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("DELETE FROM social_inbox_ack_recovery WHERE scope IN (SELECT scope FROM social_inbox_ack_recovery WHERE created_at<? LIMIT 100)").bind(start-72*3600000).run();
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
   await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
   // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).

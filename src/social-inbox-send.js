@@ -63,7 +63,7 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
   const base=await refresh(event);
   if(!sameEvent(base?.event)||base?.gates?.freshCandidate!==true)return blocked("fresh-context-unverified");
   const plan=planFor({...base.reply,language:event.language,platform:event.platform,channel:event.channel});
-  if(!["private-then-public-draft","public-draft","dm-draft"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
+  if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
   async function step(action,message,receiptType,original){
     // Re-read exact candidate, cutover, permissions, aggregate usage and opt-out immediately before each reservation.
     const fresh=await refresh(event,{action,previous:original?.status});
@@ -88,6 +88,11 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
     const settled=await store.settle({id:ids.id,attempt:r.attempt,status,verified:ok,receiptDigest});
     if(settled.status!==status)return {status:"uncertain"};
     return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,...(ok?{receiptId:sent.receiptId}:{})};
+  }
+  if(plan.action==="recover-private-ack"){
+    if(event.channel!=="comment"||!meta.has(event.platform))return blocked("invalid-recovery");
+    const pub=await step("comment-public",plan.message,"private-ack");
+    return {status:pub.status,privateStatus:"verified-sent",publicStatus:pub.status,rateLimited:pub.rateLimited===true};
   }
   if(plan.action==="private-then-public-draft"){
     const priv=await step("comment-private",plan.privateMessage);
