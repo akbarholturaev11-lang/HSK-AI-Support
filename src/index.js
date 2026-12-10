@@ -1,3 +1,4 @@
+import {processPendingRead,runSocialReadCron} from "./social-inbox-read-runner.js";
 import {handleSocialWebhook} from "./social-inbox-webhook.js";
 import { parseStartCommand, parseStartPayload, telegramLanguage, escapeHtml, limitText, dayKey, isClose, shouldAvoidAi, requiresHumanVerification, isUiFeedback, isExplicitScreenshotError } from "./logic.js";
 import { COPY, explicitFaq } from "./content.js";
@@ -696,9 +697,9 @@ async function routeUpdate(env, update) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length));
+    if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length),{onAccepted:()=>{if(env.SOCIAL_INBOX_READ_ENABLED==="true"&&ctx?.waitUntil)ctx.waitUntil(processPendingRead(env).catch(()=>{}));}});
     if (request.method === "GET" && url.pathname === "/health") return ok();
     if (request.method === "GET" && url.pathname === "/activate") {
       try {
@@ -777,6 +778,7 @@ export default {
       } catch {
         // Rolling back to pre-migration D1 must not block webhook maintenance.
       }
+      if(env.SOCIAL_INBOX_READ_ENABLED==="true")try{await runSocialReadCron(env,{scheduledTime:controller.scheduledTime??Date.now()});}catch{}
       return;
     }
     if (controller.cron === "0 3 * * *") {

@@ -26,7 +26,7 @@ async function boundedBody(req){
   }finally{reader.releaseLock();}
   const all=new Uint8Array(n);let pos=0;for(const c of chunks){all.set(c,pos);pos+=c.length;}return all;
 }
-export async function handleSocialWebhook(req,env,group,{now=Date.now()}={}){
+export async function handleSocialWebhook(req,env,group,{now=Date.now(),onAccepted}={}){
   if(req.method!=="POST"||!groups.has(group)||env.SOCIAL_INBOX_INGRESS_ENABLED!=="true")return respond(404);
   const secret=env[secretName(group)],dedupe=env.SOCIAL_INBOX_EVENT_HMAC_SECRET;
   if(!keyValid(secret)||!keyValid(dedupe)||secret===dedupe||!env.DB?.prepare)return respond(503);
@@ -61,6 +61,7 @@ export async function handleSocialWebhook(req,env,group,{now=Date.now()}={}){
     const id=await eventKey(dedupe,group,p.id);
     const r=await env.DB.prepare("INSERT OR IGNORE INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at) VALUES(?,?,?,?,?,?)").bind(id,route.accountId,p.event,at,now,now).run();
     if(r?.success!==true||![0,1].includes(r.meta?.changes))return respond(503);
+    if(r.meta.changes===1&&typeof onAccepted==="function"){try{onAccepted();}catch{ /* cron recovery */ }}
     return respond(204); // acknowledged only after durable insert/dedup
   }catch{return respond(503);}
 }
