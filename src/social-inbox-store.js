@@ -12,13 +12,14 @@ async function run(db,sql,args){
     return r.meta.changes;
   }catch{throw safeError();}
 }
-export function createInboxStore(db){
+export function createInboxStore(db,{requireThreadControl=false}={}){
   if(!db?.prepare)throw safeError();
   return {
     // Caller derives HMAC scope and action identity; never pass raw customer identifiers.
     // Single SQLite statement plus trigger atomically reserves and increments global budget.
-    async reserve({id,scope,action,now,usage,gates,receiptType}={}){
+    async reserve({id,scope,action,now,usage,gates,receiptType,threadKey}={}){
       if(!hash(id)||!hash(scope)||!actions.has(action)||!Number.isSafeInteger(now)||now<0||now>8640000000000000)return blocked("invalid-request");
+      if(requireThreadControl&&!hash(threadKey))return blocked("thread-control-unverified");
       if(!gatesRequired.every(k=>gates?.[k]===true))return blocked("write-gate");
       if(action==="conversation-reminder"&&gates.reminderEligibilityVerified!==true)return blocked("reminder-gate");
       const month=new Date(now).toISOString().slice(0,7);
@@ -41,7 +42,8 @@ export function createInboxStore(db){
         WHERE EXISTS (SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0)
         AND (?=1 OR COALESCE((SELECT reservations FROM social_inbox_monthly WHERE month=?),0)+? < 10000)
         AND (?='' OR EXISTS(SELECT 1 FROM social_inbox_events WHERE scope=? AND action='comment-private' AND status=?))
-        ON CONFLICT DO NOTHING`,[id,scope,action,attempt,month,now,isPublic?1:0,month,sent,expected,scope,expected]);
+        ${requireThreadControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)":""}
+        ON CONFLICT DO NOTHING`,[id,scope,action,attempt,month,now,isPublic?1:0,month,sent,expected,scope,expected,...(requireThreadControl?[threadKey]:[])]);
       if(!n)return blocked("paused-duplicate-budget-or-private-outcome");
       // Read-only warning may lag if unavailable; reservation remains consumed and no blind retry.
       let warning=null;

@@ -1,3 +1,5 @@
+import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
+import {sanitizeConversationText,CONTEXT_MESSAGES} from "./conversation.js";
 // Staged draft-only adapter. Shared Support AI, R2 and language detection; no social sends.
 import {generateSocialSupportDraft} from "./ai.js";
 import {detectReplyLanguage,isObviouslyWrongLanguage} from "./language.js";
@@ -47,6 +49,11 @@ export async function reserveSocialAi(db,{id,now,proof}={}){
 export async function draftSocialReply(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false}={}){
   const event=context?.event,text=context?.text;
   if(!event||!["comment","dm"].includes(event.channel)||!["ru","tg","uz"].includes(event.language)||typeof text!=="string"||!text.trim()||text.length>600||sensitive.test(text)||privateCase.test(text))return blocked("private-or-untrusted");
+  if(env?.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true"){
+    try{const control=createHumanControl(env.DB),thread=await socialThreadKey(event,secret);
+      if((await control.state(thread)).paused)return blocked("human-paused");
+    }catch{return blocked("human-control-unavailable");}
+  }
   const lang=detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
   const intent=classify(text,language);
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
@@ -56,14 +63,19 @@ export async function draftSocialReply(env,{context,link,proof,now=Date.now(),se
   }
   if(env?.SOCIAL_INBOX_AI_DRAFT_ENABLED!=="true"||!env.AI?.run||!env.KB?.get||!validateFreeProof(proof,now))return blocked("free-budget-unverified");
   // Only known approved product topics; unknown educational questions need verified educational KB first.
-  const topics=rankKnowledgeTopics(text,[],KNOWLEDGE_TOPICS).slice(0,3);
+  // History is ephemeral and supplied by the exact authenticated DM reader; never mix accounts.
+  const history=event.channel==="dm"&&Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
+    if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateCase.test(m.content))return [];
+    const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
+  }):[];
+  const topics=rankKnowledgeTopics(text,history,KNOWLEDGE_TOPICS).slice(0,3);
   const records=await readKnowledgeTopics(env,topics);
   const facts=knowledgeEvidenceFacts(records,5000);
   if(!facts.length)return blocked("knowledge-unavailable");
   let attempt;
   try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
   if(!await reserveSocialAi(env.DB,{id:attempt,now,proof}))return blocked("budget-or-duplicate");
-  const answer=await generateSocialSupportDraft(env,{lang,input:text,facts});
+  const answer=await generateSocialSupportDraft(env,{lang,input:text,facts,history});
   if(!aiAnswerSafe(answer)||isObviouslyWrongLanguage(lang,answer))return blocked("answer-unverified");
   // A draft is not delivery permission. Do not claim a private reply was sent.
   return {status:"ai-draft",language,answer};

@@ -1,17 +1,18 @@
+import {safeSocialHistory,latestHumanAt} from "./social-inbox-human.js";
 // Exact event -> fresh V2 resource -> in-memory candidate. GET only.
 import {matchesCommentId} from "./social-inbox-send.js";
 import {classify} from "./social-inbox-intent.js";
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=2048&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const time=x=>typeof x==="string"?Date.parse(x):NaN;
 const scoped=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
-export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch}={}){
+export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,observeHuman=false}={}){
   const out={status:"review",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
   if(!route||route.blocked||!locator||typeof key!=="string"||!key.trim())return out;
   if(locator.kind==="skip"){out.status="skipped";return out;}
   if(![locator.subjectId,locator.eventId].every(valid))return out;
   if(!["comment","dm","outgoing"].includes(locator.kind))return out;
-  if(locator.kind==="outgoing"){out.status="outgoing-observed";return out;} // never answer an outgoing webhook
-  if(locator.kind==="dm"&&!["instagram","facebook"].includes(route.platform))return out;
+  if(locator.kind==="outgoing"&&!observeHuman){out.status="outgoing-observed";return out;} // never answer an outgoing webhook
+  if(["dm","outgoing"].includes(locator.kind)&&!["instagram","facebook"].includes(route.platform))return out;
   async function get(path,q={}){
     if(++out.requests>4)throw {status:"partial"};
     const u=new URL("https://api.zernio.com/v2"+path);
@@ -36,7 +37,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch}
   const event={accountId:route.accountId,platform:route.platform,language:route.language,subjectId:locator.subjectId,eventId:locator.eventId,channel:locator.kind==="comment"?"comment":"dm"};
   const recent=(v,max)=>Number.isFinite(time(v))&&time(v)<=now&&now-time(v)<max;
   try{
-    let text,recipientId;
+    let text,recipientId,history=[];
     if(event.channel==="comment"){
       const rows=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform));
       const hit=rows.filter(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
@@ -51,14 +52,16 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch}
       if(!scoped(c,route)||c.id!==event.subjectId||c.status!=="active"||!valid(c.participantId))throw {status:"schema"};
       const rows=await collect("/conversations/"+encodeURIComponent(event.subjectId)+"/messages",{sort:"sent-desc"},d=>d.sortApplied==="sent-desc"&&d.data.every(x=>scoped(x,route)&&x.conversationId===event.subjectId&&["incoming","outgoing"].includes(x.direction)&&Number.isFinite(time(x.createdAt))));
       const sorted=rows.sort((a,b)=>time(b.createdAt)-time(a.createdAt)),m=sorted[0];
+      if(observeHuman){const humanAt=latestHumanAt(rows,now);if(humanAt!==null)out.humanAt=humanAt;}
+      if(locator.kind==="outgoing"){const sent=rows.find(x=>x.id===event.eventId);out.status=sent?.direction==="outgoing"?"outgoing-observed":"not-found";return out;}
       if(!m||!rows.some(x=>x.id===event.eventId)){out.status="not-found";return out;}
       if(sorted.slice(1).some(x=>time(x.createdAt)===time(m.createdAt))){out.unknown=1;return out;}
       if(m.id!==event.eventId){out.status=m.direction==="outgoing"?"answered":"superseded";out.answered=m.direction==="outgoing"?1:0;return out;}
       if(m.direction!=="incoming"||!recent(m.createdAt,24*3600000-15*60000)||m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||m.senderId!==c.participantId){out.unknown=1;return out;}
-      text=m.message;recipientId=c.participantId;
+      text=m.message;recipientId=c.participantId;history=safeSocialHistory(rows,{participantId:recipientId,excludeId:m.id,now});
     }
     if(typeof text!=="string"||!text.trim()){out.unknown=1;return out;}
     // Candidate only in memory; runtime persists counts, not this content.
-    return {...out,status:"exact-candidate",candidate:1,intent:classify(text,route.language),context:{event,text,recipientId}};
+    return {...out,status:"exact-candidate",candidate:1,intent:classify(text,route.language),context:{event,text,recipientId,history}};
   }catch(e){out.status=["partial","schema","permission","rate-limited","retry"].includes(e?.status)?e.status:"retry";out.retryMs=e?.retryMs??0;return out;}
 }

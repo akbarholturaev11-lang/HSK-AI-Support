@@ -1,3 +1,4 @@
+import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
 import {readExact} from "./social-inbox-exact-read.js";
 // Opt-in diagnostic only. No send, AI, new scheduler or public report endpoint.
@@ -17,11 +18,18 @@ async function readRoute(env,r,channel,{clock,fetcher,locator}){
   if(lock.results.length!==1||lock.results[0].lease_token!==token)return {status:"cooldown"};
   let result;
   try{
-    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
+    const humanEnabled=env.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true";
+    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
+    if(humanEnabled&&locator&&["dm","outgoing","comment"].includes(locator.kind)){
+      const thread=await socialThreadKey({accountId:r.accountId,platform:r.platform,channel:locator.kind==="comment"?"comment":"dm",subjectId:locator.subjectId,eventId:locator.eventId},env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+      const control=createHumanControl(db);
+      const state=Number.isSafeInteger(result.humanAt)?await control.observeHuman(thread,result.humanAt):await control.state(thread);
+      if(state.paused&&result.status==="exact-candidate"){result={...result,status:"human-paused",candidate:0,context:undefined};}
+    }
     const q=await db.prepare("INSERT INTO social_inbox_read_health VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id,channel) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,requests=excluded.requests,candidate=excluded.candidate,answered=excluded.answered,unknown_count=excluded.unknown_count WHERE social_inbox_read_health.checked_at<=excluded.checked_at").bind(r.accountId,channel,now,result.status,result.requests,result.candidate,result.answered,result.unknown).run();
     if(q?.success!==true)throw Error("read health unavailable");
     // Never return exact context outside this read runner or persist it in health.
-    const {context,intent,...safe}=result;return safe;
+    const {context,intent,humanAt,...safe}=result;return safe;
   }finally{
     const delay=result?.status==="rate-limited"?result.retryMs:result?.status==="permission"?300000:60000;
     const q=await db.prepare("UPDATE social_inbox_read_guard SET until_at=? WHERE credential_group=? AND lease_token=?").bind(clock()+delay,r.group,token).run();
@@ -44,7 +52,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch}={}){
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});

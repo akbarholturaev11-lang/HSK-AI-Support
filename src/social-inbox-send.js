@@ -1,3 +1,4 @@
+import {socialThreadKey} from "./social-inbox-human.js";
 // Worker-compatible transport + durable execution. Not exposed by HTTP or cron.
 // The caller must be trusted server code supplying fresh account/candidate evidence and verified readback.
 import {planReply,choosePublicAfterPrivate} from "./social-inbox-intent.js";
@@ -71,7 +72,8 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
     const again=planReply({...fresh.reply,language:event.language,platform:event.platform,channel:event.channel});
     if(JSON.stringify(again)!==JSON.stringify(plan))return blocked("draft-changed");
     const ids=await eventIdentity(event,action,secret);
-    const r=await store.reserve({...ids,action,now:clock(),usage:fresh.usage,gates:fresh.gates,receiptType});
+    const threadKey=await socialThreadKey(event,secret);
+    const r=await store.reserve({...ids,action,now:clock(),usage:fresh.usage,gates:fresh.gates,receiptType,threadKey});
     if(r.status!=="reserved")return blocked("reservation-denied");
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
     const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});
