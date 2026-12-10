@@ -123,6 +123,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
   }
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
   await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
+  if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
   // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).
   for(const r of fallbackRoutes(scheduledTime).slice(0,4)){
     if(clock()-start>=20000)break;
