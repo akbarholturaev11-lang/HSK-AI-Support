@@ -1,3 +1,4 @@
+import {handleSocialWebhook} from "./social-inbox-webhook.js";
 import { parseStartCommand, parseStartPayload, telegramLanguage, escapeHtml, limitText, dayKey, isClose, shouldAvoidAi, requiresHumanVerification, isUiFeedback, isExplicitScreenshotError } from "./logic.js";
 import { COPY, explicitFaq } from "./content.js";
 import { generateSupportAnswer, AI_NO_FACTS } from "./ai.js";
@@ -697,6 +698,7 @@ async function routeUpdate(env, update) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length));
     if (request.method === "GET" && url.pathname === "/health") return ok();
     if (request.method === "GET" && url.pathname === "/activate") {
       try {
