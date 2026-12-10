@@ -18,23 +18,36 @@ export async function eventIdentity(event,action,secret){
   if(!tuple.every(validId))throw Error("invalid inbox event");
   return {scope:await digest(secret,["scope",...tuple]),id:await digest(secret,["action",...tuple,action])};
 }
-export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}){
-  if(![event?.accountId,event?.subjectId,event?.eventId].every(validId)||!validMessage(message)||typeof key!=="string"||!key.trim())return {status:"uncertain"};
-  const {accountId,subjectId,eventId,platform}=event;
-  const subject=encodeURIComponent(subjectId),id=encodeURIComponent(eventId);
-  let path,body={accountId,message};
-  const headers={Authorization:"Bearer "+key,"Content-Type":"application/json",Accept:"application/json"};
-  if(action==="comment-private"&&meta.has(platform))path="comments/"+subject+"/"+id+"/private-reply";
-  else if(action==="comment-public"&&publicPlatforms.has(platform)){path="comments/"+subject;body.commentId=eventId;}
-  else if(["conversation-reply","conversation-reminder"].includes(action)&&meta.has(platform)&&validId(attempt)){path="conversations/"+subject+"/messages";headers["Idempotency-Key"]=attempt;}
-  else return {status:"uncertain"};
+// V2 composite ID must be the exact ID returned by a scoped authenticated comment read.
+// Decode the three components for binding verification; encode the entire original ID for the URL.
+export function matchesCommentId(id,event){
+  if(typeof id!=="string"||id.length>2048)return false;
+  try{const a=id.split(":").map(decodeURIComponent);return a.length===3&&a[0]===event.accountId&&a[1]===event.subjectId&&a[2]===event.eventId;}catch{return false;}
+}
+function matchesReplyId(id,event){
+  if(typeof id!=="string"||id.length>2048)return false;
+  try{const a=id.split(":").map(decodeURIComponent);return a.length===3&&a[0]===event.accountId&&a[1]===event.subjectId&&validId(a[2])&&a[2]!==event.eventId;}catch{return false;}
+}
+export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}={}){
+  if(![event?.accountId,event?.subjectId,event?.eventId].every(validId)||!validMessage(message)||typeof key!=="string"||!key.trim()||!validId(attempt))return {status:"uncertain"};
+  const {subjectId,platform,channel}=event;
+  let path,body,status;
+  if(channel==="comment"&&matchesCommentId(event.providerCommentId,event)){
+    const id=encodeURIComponent(event.providerCommentId);
+    if(action==="comment-private"&&meta.has(platform)){path="/comments/"+id+"/private-replies";body={text:message};status=201;}
+    else if(action==="comment-public"&&publicPlatforms.has(platform)){path="/comments/"+id+"/replies";body={text:message};status=201;}
+  }else if(channel==="dm"&&["conversation-reply","conversation-reminder"].includes(action)&&meta.has(platform)){
+    path="/messages";body={conversationId:subjectId,message};status=200;
+  }
+  if(!path)return {status:"uncertain"};
+  const headers={Authorization:"Bearer "+key,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":attempt};
   try{
-    const r=await fetcher("https://zernio.com/api/v1/inbox/"+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
-    if(!r.ok)return {status:"uncertain",rateLimited:r.status===429}; // no blind retry, even on 4xx
+    const r=await fetcher("https://api.zernio.com/v2"+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
+    if(!r.ok||r.status!==status)return {status:"uncertain",rateLimited:r.status===429};
     const d=await r.json();
-    if(action==="comment-private"&&d.status==="success"&&d.commentId===eventId&&d.platform===platform&&validId(d.messageId))return {status:"receipt-candidate",receiptId:d.messageId};
-    if(action==="comment-public"&&d.success===true&&d.data?.isReply===true&&validId(d.data.commentId))return {status:"receipt-candidate",receiptId:d.data.commentId};
-    if(action.startsWith("conversation-")&&d.success===true&&d.data?.conversationId===subjectId&&d.data.message===message&&validId(d.data.messageId))return {status:"receipt-candidate",receiptId:d.data.messageId};
+    if(action==="comment-private"&&d.platform===platform&&validId(d.messageId))return {status:"receipt-candidate",receiptId:d.messageId};
+    if(action==="comment-public"&&d.platform===platform&&d.isReply===true&&matchesReplyId(d.id,event)&&validId(d.platformCommentId)&&matchesCommentId(d.id,{...event,eventId:d.platformCommentId}))return {status:"receipt-candidate",receiptId:d.id};
+    if(action.startsWith("conversation-")&&d.conversationId===subjectId&&!d.partialFailure&&validId(d.messageId)&&(!d.messageIds||(Array.isArray(d.messageIds)&&d.messageIds.length===1&&d.messageIds[0]===d.messageId)))return {status:"receipt-candidate",receiptId:d.messageId};
     return {status:"uncertain"};
   }catch{return {status:"uncertain"};}
 }
@@ -44,7 +57,8 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
      !event||![event.accountId,event.subjectId,event.eventId].every(validId))return blocked("runtime-unverified");
   if(!publicPlatforms.has(event.platform)||!["comment","dm"].includes(event.channel)||typeof key!=="string"||!key.trim()||
      typeof secret!=="string"||encoder.encode(secret).length<32)return blocked("invalid-route");
-  const sameEvent=e=>e?.accountId===event.accountId&&e.subjectId===event.subjectId&&e.eventId===event.eventId&&e.platform===event.platform&&e.channel===event.channel&&e.language===event.language;
+  if(event.channel==="comment"&&!matchesCommentId(event.providerCommentId,event))return blocked("comment-binding-unverified");
+  const sameEvent=e=>e?.accountId===event.accountId&&e.subjectId===event.subjectId&&e.eventId===event.eventId&&e.platform===event.platform&&e.channel===event.channel&&e.language===event.language&&e.providerCommentId===event.providerCommentId;
   const base=await refresh(event);
   if(!sameEvent(base?.event)||base?.gates?.freshCandidate!==true)return blocked("fresh-context-unverified");
   const plan=planReply({...base.reply,language:event.language,platform:event.platform,channel:event.channel});
