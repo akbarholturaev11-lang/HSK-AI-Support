@@ -1,0 +1,83 @@
+// Bounded rotating recovery scan; no AI or provider writes. Cursor state contains no message text.
+import {enqueueRecovered,exactPendingKey} from "./social-inbox-recovery.js";
+const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
+const valid=x=>typeof x==="string"&&x.length>0&&x.length<=1024&&!/[\x00-\x1f]/.test(x)&&x!=="."&&x!=="..";
+const stamp=x=>typeof x==="string"?Date.parse(x):NaN;
+const scope=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
+const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,"0")).join("");
+const bytes=h=>Uint8Array.from(h.match(/../g),n=>parseInt(n,16));
+async function cipherKey(secret){if(!/^[a-f0-9]{64}$/.test(secret??""))throw Error("key");return crypto.subtle.importKey("raw",bytes(secret),"AES-GCM",false,["encrypt","decrypt"]);}
+const aad=(route,channel)=>enc.encode(JSON.stringify(["recovery-cursor-v1",route.accountId,route.platform,channel]));
+const start=()=>({parent:null,child:null,subject:null,steps:0});
+function validState(s){return s&&[s.parent,s.child,s.subject].every(x=>x===null||valid(x))&&Number.isSafeInteger(s.steps)&&s.steps>=0&&s.steps<=5000&&((s.child===null)===(s.subject===null));}
+async function seal(s,route,channel,secret){if(!validState(s))throw Error("state");const iv=crypto.getRandomValues(new Uint8Array(12));return "v1."+hex(iv)+"."+hex(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(route,channel)},await cipherKey(secret),enc.encode(JSON.stringify(s))));}
+async function open(s,route,channel,secret){if(!/^v1\.[a-f0-9]{24}\.[a-f0-9]{32,16000}$/.test(s??""))throw Error("cipher");const [,iv,body]=s.split(".");const value=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:bytes(iv),additionalData:aad(route,channel)},await cipherKey(secret),bytes(body))));if(!validState(value))throw Error("state");return value;}
+function page(d,limit){return Array.isArray(d?.data)&&d.data.length<=limit&&typeof d.pagination?.hasMore==="boolean"&&(d.pagination.hasMore?valid(d.pagination.nextCursor):d.pagination.nextCursor===null);}
+function list(d,r){return page(d,1)&&d.meta?.accountsQueried===1&&d.meta.accountsFailed===0&&Array.isArray(d.meta.failedAccounts)&&!d.meta.failedAccounts.length&&(d.meta.accountsSkipped==null||(Array.isArray(d.meta.accountsSkipped)&&!d.meta.accountsSkipped.length))&&d.data.every(x=>scope(x,r)&&valid(x.id));}
+function commentScope(x,r,p){try{const a=x.id.split(":").map(decodeURIComponent);return x.platform===r.platform&&a.length===3&&a[0]===r.accountId&&a[1]===p&&valid(x.platformCommentId)&&a[2]===x.platformCommentId;}catch{return false;}}
+export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clock=()=>now,fetcher=fetch,leaseActive,leaseToken}={}){
+ const out={status:"disabled",coverage:"rotating-page",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
+ if(env?.SOCIAL_INBOX_RECOVERY_ENABLED!=="true"||env.SOCIAL_INBOX_EXACT_READ_ENABLED!=="true"||env.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||!route||route.blocked||!valid(key)||!valid(leaseToken)||typeof leaseActive!=="function"||!["comments","dm"].includes(channel)||(channel==="dm"&&!["instagram","facebook"].includes(route.platform)))return out;
+ const db=env.DB;
+ async function get(path,q){if(out.requests>=3)throw {status:"partial"};if(!await leaseActive())throw {status:"retry"};const u=new URL("https://api.zernio.com/v2"+path);for(const [k,v] of Object.entries(q))u.searchParams.set(k,String(v));out.requests++;const r=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});if(r.status===429){const h=r.headers?.get?.("Retry-After");const n=h&&(/^\d+$/.test(h)?Number(h)*1000:Date.parse(h)-now);throw {status:"rate-limited",retryMs:Number.isFinite(n)?Math.max(300000,Math.min(n,86400000)):300000};}if(!r.ok)throw {status:[401,402,403,404].includes(r.status)?"permission":"retry"};return r.json();}
+ try{
+  if(!await leaseActive())return {...out,status:"retry"};
+  const control=await db.prepare("SELECT a.recovery_after_at AS cutover FROM social_inbox_account_control a JOIN social_inbox_control g ON g.singleton=1 WHERE a.account_id=? AND a.paused=0 AND g.paused=0").bind(route.accountId).first();
+  if(!Number.isSafeInteger(control?.cutover)||control.cutover>now)return out;
+  const row=await db.prepare("SELECT state_cipher,updated_at FROM social_inbox_recovery_cursor WHERE account_id=? AND channel=?").bind(route.accountId,channel).first();
+  // Expired opaque cursors or excessively long traversals restart rather than claiming completion.
+  let s=row?await open(row.state_cipher,route,channel,env.SOCIAL_INBOX_LOCATOR_KEY):start();
+  if(row&&(now-row.updated_at>72*3600000||s.steps>=5000))s=start();
+  const advance=async next=>{
+    const cipher=await seal(next,route,channel,env.SOCIAL_INBOX_LOCATOR_KEY);
+    if(!await leaseActive())throw {status:"retry"};
+    const r=await db.prepare(`INSERT INTO social_inbox_recovery_cursor(account_id,channel,state_cipher,updated_at)
+      SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM social_inbox_read_guard WHERE credential_group=? AND lease_token=? AND until_at>?)
+      AND EXISTS(SELECT 1 FROM social_inbox_account_control a JOIN social_inbox_control g ON g.singleton=1 WHERE a.account_id=? AND a.paused=0 AND g.paused=0 AND a.recovery_after_at=?)
+      ON CONFLICT(account_id,channel) DO UPDATE SET state_cipher=excluded.state_cipher,updated_at=excluded.updated_at WHERE social_inbox_recovery_cursor.updated_at<=excluded.updated_at`).bind(route.accountId,channel,cipher,clock(),route.group,leaseToken,clock(),route.accountId,control.cutover).run();
+    if(r?.success!==true||r.meta?.changes!==1)throw {status:"retry"};
+  };
+  const queue=async(locator,occurredAt)=>{
+    const at=clock();
+    if(!Number.isSafeInteger(occurredAt)||occurredAt<control.cutover||occurredAt>at||at-occurredAt>(locator.kind==="dm"?23*3600000:72*3600000))return;
+    if(await enqueueRecovered(env,{route,locator,occurredAt,now:at,leaseActive})){out.candidate++;return;}
+    const eventKey=await exactPendingKey(route,locator,env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+    const existing=await db.prepare("SELECT event_key FROM social_inbox_pending WHERE event_key=? AND account_id=?").bind(eventKey,route.accountId).first();
+    if(existing?.event_key!==eventKey)throw {status:"retry"}; // never advance on a failed queue write
+  };
+  const q={accountId:route.accountId,platform:route.platform,limit:1,...(s.parent?{cursor:s.parent}:{})};
+  const p=await get(channel==="comments"?"/comments/posts":"/conversations",channel==="comments"?{...q,minComments:1,sort:"created-desc"}:{...q,status:"active",folder:"inbox",sort:"last-message-desc"});
+  if(!list(p,route)||p.pagination.nextCursor!==null&&p.pagination.nextCursor===s.parent)throw {status:"schema"};
+  const nextParent=()=>p.pagination.hasMore?{...start(),parent:p.pagination.nextCursor,steps:s.steps+1}:start();
+  const parent=p.data[0];
+  if(!parent){await advance(nextParent());return {...out,status:p.pagination.hasMore?"scan-progress":"scan-cycle-end"};}
+  if(s.subject!==null&&s.subject!==parent.id){await advance({...start(),parent:s.parent,steps:s.steps+1});return {...out,status:"scan-parent-changed"};}
+  if(channel==="comments"){
+   if(parent.isAd||parent.adId)throw {status:"schema"};
+   const c=await get("/comments",{accountId:route.accountId,postId:parent.id,limit:25,...(s.child?{cursor:s.child}:{})});
+   if(!page(c,25)||c.meta?.platform!==route.platform||c.meta.postId!==parent.id||c.meta.adId||!c.data.every(x=>commentScope(x,route,parent.id))||c.pagination.nextCursor!==null&&c.pagination.nextCursor===s.child)throw {status:"schema"};
+   for(const x of c.data){
+    const t=stamp(x.createdTime);
+    if(!Number.isFinite(t)||x.from?.isOwner===true||x.isHidden!==false||x.canReply!==true||x.parentId)continue;
+    if(Array.isArray(x.replies)&&x.replies.some(r=>r.from?.isOwner===true)){out.answered++;continue;}
+    if(x.from?.isOwner!==false||!valid(x.from?.id)||!Number.isSafeInteger(x.replyCount)||!Array.isArray(x.replies)||x.replyCount!==x.replies.length||x.replies.some(r=>r.from?.isOwner!==false)||typeof x.message!=="string"||!x.message.trim()){out.unknown++;continue;}
+    await queue({kind:"comment",subjectId:parent.id,eventId:x.platformCommentId},t);
+   }
+   if(c.pagination.hasMore){await advance({parent:s.parent,child:c.pagination.nextCursor,subject:parent.id,steps:s.steps+1});return {...out,status:"scan-progress"};}
+  }else{
+   if(parent.status!=="active"||!valid(parent.participantId))throw {status:"schema"};
+   const t=stamp(parent.updatedTime);
+   if(Number.isFinite(t)&&t<=now&&now-t<24*3600000){
+    const h=await get("/conversations/"+encodeURIComponent(parent.id)+"/messages",{limit:25,sort:"sent-desc"});
+    if(!page(h,25)||h.sortApplied!=="sent-desc"||!h.data.every(m=>valid(m.id)&&scope(m,route)&&m.conversationId===parent.id&&["incoming","outgoing"].includes(m.direction)&&Number.isFinite(stamp(m.createdAt))))throw {status:"schema"};
+    const rows=h.data.sort((a,b)=>stamp(b.createdAt)-stamp(a.createdAt)),m=rows[0];
+    // Exact read currently requires bounded complete history; do not treat busy conversations as proven.
+    if(h.pagination.hasMore||!m||rows.slice(1).some(x=>stamp(x.createdAt)===stamp(m.createdAt)))out.unknown++;
+    else if(m.direction==="outgoing")out.answered++;
+    else if(m.senderId===parent.participantId&&!m.isDeleted&&!m.contentNotRetained&&!m.noRenderableContent&&!m.attachments?.length&&typeof m.message==="string"&&m.message.trim())await queue({kind:"dm",subjectId:parent.id,eventId:m.id},stamp(m.createdAt));
+    else out.unknown++;
+   }
+  }
+  await advance(nextParent());return {...out,status:p.pagination.hasMore?"scan-progress":"scan-cycle-end"};
+ }catch(e){return {...out,status:["partial","permission","schema","rate-limited","retry"].includes(e?.status)?e.status:"retry",retryMs:e?.retryMs??0};}
+}

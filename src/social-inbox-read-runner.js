@@ -1,4 +1,4 @@
-import {enqueueRecovered} from "./social-inbox-recovery.js";
+import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
 import {notifySocialOperator} from "./social-inbox-operator.js";
 import {executeExactCandidate} from "./social-inbox-execution.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
@@ -27,7 +27,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       const row=await db.prepare("SELECT 1 AS active FROM social_inbox_read_guard WHERE credential_group=? AND lease_token=? AND until_at>?").bind(r.group,token,clock()).first();
       return row?.active===1;
     };
-    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):await inspectV2({route:r,key:keys[0],channel,fetcher,now,onCandidate:recoveryEnabled?candidate=>enqueueRecovered(env,{route:r,...candidate,now:clock(),leaseActive:recoveryLease}):undefined});
+    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):recoveryEnabled?await scanRecoveryPage(env,{route:r,key:keys[0],channel,fetcher,now,clock,leaseActive:recoveryLease,leaseToken:token}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
     if(humanEnabled&&locator&&["dm","outgoing","comment"].includes(locator.kind)){
       const thread=await socialThreadKey({accountId:r.accountId,platform:r.platform,channel:locator.kind==="comment"?"comment":"dm",subjectId:locator.subjectId,eventId:locator.eventId},env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
       const control=createHumanControl(db);
