@@ -31,7 +31,7 @@ export function createDraftCache(env,item,{clock=Date.now,leaseActive}={}){
       const ciphertext=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(c,p)},await key(),enc.encode(JSON.stringify({at,draft})));
       const value="v1."+hex(iv)+"."+hex(ciphertext);
       if(!await leaseActive())throw Error("draft lease lost");
-      const r=await db.prepare("UPDATE social_inbox_pending SET draft_cipher=? WHERE event_key=? AND lease_token=? AND status='leased' AND lease_until>?").bind(value,item.event_key,item.lease_token,clock()).run();
+      const r=await db.prepare("UPDATE social_inbox_pending SET draft_cipher=?,draft_cached_at=? WHERE event_key=? AND lease_token=? AND status='leased' AND lease_until>?").bind(value,at,item.event_key,item.lease_token,clock()).run();
       if(r?.success!==true||r.meta?.changes!==1)throw Error("draft persistence unavailable");
     }
   };
