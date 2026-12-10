@@ -1,6 +1,7 @@
 import {observeFeedback,finishFeedback} from "./social-inbox-feedback.js";
 import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
 import {notifySocialOperator} from "./social-inbox-operator.js";
+import {persistSocialOptout} from "./social-inbox-policy.js";
 import {executeExactCandidate} from "./social-inbox-execution.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
@@ -32,6 +33,10 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       return row?.active===1;
     };
     result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):recoveryEnabled?await scanRecoveryPage(env,{route:r,key:keys[0],channel,fetcher,now,clock,leaseActive:recoveryLease,leaseToken:token}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
+    if(result.optoutRecipient){
+      await persistSocialOptout(env,r,result.optoutRecipient);
+      result={...result,status:"opted-out",candidate:0,context:undefined};
+    }
     if(item&&locator)await observeFeedback(env,{route:r,locator,item,result,now:clock()});
     if(humanEnabled&&locator&&["dm","outgoing","comment"].includes(locator.kind)){
       const thread=await socialThreadKey({accountId:r.accountId,platform:r.platform,channel:locator.kind==="comment"?"comment":"dm",subjectId:locator.subjectId,eventId:locator.eventId},env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
@@ -60,7 +65,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
     const q=await db.prepare("INSERT INTO social_inbox_read_health VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id,channel) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,requests=excluded.requests,candidate=excluded.candidate,answered=excluded.answered,unknown_count=excluded.unknown_count WHERE social_inbox_read_health.checked_at<=excluded.checked_at").bind(r.accountId,channel,now,result.status,result.requests,result.candidate,result.answered,result.unknown).run();
     if(q?.success!==true)throw Error("read health unavailable");
     // Never return exact context outside this read runner or persist it in health.
-    const {context,intent,humanAt,execution,writeRateLimited,...safe}=result;return safe;
+    const {context,intent,humanAt,execution,writeRateLimited,optoutRecipient,...safe}=result;return safe;
   }finally{
     const delay=result?.writeRateLimited?300000:result?.status==="rate-limited"?result.retryMs:result?.status==="permission"?300000:60000;
     const q=await db.prepare("UPDATE social_inbox_read_guard SET until_at=? WHERE credential_group=? AND lease_token=?").bind(clock()+delay,r.group,token).run();
@@ -83,7 +88,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["rate-limited","cooldown","debounce-wait","policy-pending"].includes(result.status)?"defer":["retry","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified","opted-out"].includes(result.status)?"done":["rate-limited","cooldown","debounce-wait","policy-pending"].includes(result.status)?"defer":["retry","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"?clock()+Math.max(60000,result.retryMs??300000):undefined)});
