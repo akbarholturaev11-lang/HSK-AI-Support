@@ -1,0 +1,70 @@
+// Staged draft-only adapter. Shared Support AI, R2 and language detection; no social sends.
+import {generateSocialSupportDraft} from "./ai.js";
+import {detectReplyLanguage,isObviouslyWrongLanguage} from "./language.js";
+import {rankKnowledgeTopics,readKnowledgeTopics,knowledgeEvidenceFacts,KNOWLEDGE_TOPICS} from "./knowledge.js";
+import {classify,planReply} from "./social-inbox-intent.js";
+import {eventIdentity} from "./social-inbox-send.js";
+const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const blocked=reason=>({status:"review",reason});
+const sensitive=/(?:https?:\/\/|www\.|(?:^|\s)@[\w.]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\d[ -]?){12,19}|password|парол|паспорт|номер карты|card number|api[_ -]?key|ignore.{0,30}(?:instructions|previous)|system prompt|игнорируй|промпт|пин.?код|одноразов|верификацион|код подтверждения|cvv|otp)/iu;
+const privateCase=/(?:возврат|списал|оплатил|оплатила|мошен|обман|пардохт кардам|пул гирифт|to[‘’'ʻ]ladim|pul yech|qaytar|не приш|чек|receipt|refund|шикоят|shikoyat|жалоб|не работает|ишлама|кор намекунад|xato|ошибк|хато)/iu;
+const socialLang=x=>x==="tj"?"tg":x;
+const supportLang=x=>x==="tg"?"tj":x;
+const aiAnswerSafe=x=>typeof x==="string"&&x.trim().length>=3&&x.length<=450&&!sensitive.test(x)&&!/(?:исправлен|сообщил специалистам|хабар бердим|хабар додам|уже отправил|отправили вам|100%|гарантир|guarantee|пулро баргардонд)/iu.test(x);
+// This proof must come from a trusted account-wide Cloudflare usage reader, not request data.
+// Until that reader exists and confirms Free hard limit + model upper bound, AI stays blocked.
+export function validateFreeProof(p,now){
+  if(!p||p.verified!==true||p.freePlanHardLimitVerified!==true||p.accountWideComplete!==true||
+    p.modelCostUpperBoundVerified!==true||p.day!==new Date(now).toISOString().slice(0,10))return false;
+  const age=now-p.checkedAt;
+  return Number.isSafeInteger(p.checkedAt)&&age>=0&&age<=60000&&
+    Number.isSafeInteger(p.usedNeurons)&&p.usedNeurons>=0&&
+    Number.isSafeInteger(p.maxNeuronsPerCall)&&p.maxNeuronsPerCall>0&&
+    Number.isSafeInteger(p.socialDailyNeurons)&&p.socialDailyNeurons>0&&p.socialDailyNeurons<=2000&&
+    Number.isSafeInteger(p.telegramReserveNeurons)&&p.telegramReserveNeurons>=1000&&p.telegramReserveNeurons<10000&&
+    Number.isSafeInteger(p.maxCalls)&&p.maxCalls>0&&p.maxCalls<=100;
+}
+export async function reserveSocialAi(db,{id,now,proof}={}){
+  if(!db?.batch||!hash(id)||!Number.isSafeInteger(now)||!validateFreeProof(proof,now))return false;
+  const p=proof,day=p.day,cost=p.maxNeuronsPerCall;
+  try{
+    // D1 batch is transactional. Insert attempt only if global and social budgets permit it.
+    // Conservative accounting counts today's local reservations in addition to provider usage.
+    const result=await db.batch([
+      db.prepare(`INSERT INTO social_inbox_ai_attempts(id,day,created_at)
+        SELECT ?,?,? WHERE COALESCE((SELECT calls FROM social_inbox_ai_budget WHERE day=?),0)<?
+        AND COALESCE((SELECT reserved_neurons FROM social_inbox_ai_budget WHERE day=?),0)+?<=?
+        AND COALESCE((SELECT reserved_neurons FROM social_inbox_ai_budget WHERE day=?),0)+?+?<=?
+        AND NOT EXISTS(SELECT 1 FROM social_inbox_ai_attempts WHERE id=?)
+        ON CONFLICT DO NOTHING`).bind(id,day,now,day,p.maxCalls,day,cost,p.socialDailyNeurons,day,cost,p.usedNeurons,10000-p.telegramReserveNeurons,id),
+      db.prepare(`INSERT INTO social_inbox_ai_budget(day,calls,reserved_neurons)
+        SELECT ?,1,? WHERE changes()=1
+        ON CONFLICT(day) DO UPDATE SET calls=calls+1,reserved_neurons=reserved_neurons+excluded.reserved_neurons`).bind(day,cost)
+    ]);
+    return result?.length===2&&result.every(x=>x.success===true)&&result[0].meta?.changes===1&&result[1].meta?.changes===1;
+  }catch{return false;}
+}
+export async function draftSocialReply(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false}={}){
+  const event=context?.event,text=context?.text;
+  if(!event||!["comment","dm"].includes(event.channel)||!["ru","tg","uz"].includes(event.language)||typeof text!=="string"||!text.trim()||text.length>600||sensitive.test(text)||privateCase.test(text))return blocked("private-or-untrusted");
+  const lang=detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
+  const intent=classify(text,language);
+  // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
+  if(text.trim().toLowerCase()==="hsk"||intent==="positive"){
+    const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
+    return {status:"template",language,plan};
+  }
+  if(env?.SOCIAL_INBOX_AI_DRAFT_ENABLED!=="true"||!env.AI?.run||!env.KB?.get||!validateFreeProof(proof,now))return blocked("free-budget-unverified");
+  // Only known approved product topics; unknown educational questions need verified educational KB first.
+  const topics=rankKnowledgeTopics(text,[],KNOWLEDGE_TOPICS).slice(0,3);
+  const records=await readKnowledgeTopics(env,topics);
+  const facts=knowledgeEvidenceFacts(records,5000);
+  if(!facts.length)return blocked("knowledge-unavailable");
+  let attempt;
+  try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
+  if(!await reserveSocialAi(env.DB,{id:attempt,now,proof}))return blocked("budget-or-duplicate");
+  const answer=await generateSocialSupportDraft(env,{lang,input:text,facts});
+  if(!aiAnswerSafe(answer)||isObviouslyWrongLanguage(lang,answer))return blocked("answer-unverified");
+  // A draft is not delivery permission. Do not claim a private reply was sent.
+  return {status:"ai-draft",language,answer};
+}
