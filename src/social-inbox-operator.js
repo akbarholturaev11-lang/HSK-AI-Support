@@ -58,3 +58,23 @@ export async function notifySocialOperator(env,{route,context,telegram,leaseActi
     return {status};
   }catch{return blocked("unavailable");}
 }
+
+// One private admin alert per UTC month. Reserve durably before sending.
+// Ambiguous delivery remains consumed; never blindly resend a Telegram alert.
+export async function notifySocialUsageWarning(env,{telegram,clock=Date.now}={}){
+  if(env?.SOCIAL_INBOX_OPERATOR_ENABLED!=="true"||typeof telegram!=="function"||!validChat(String(env.ADMIN_CHAT_ID??"")))return blocked("disabled");
+  const chatId=String(env.ADMIN_CHAT_ID),month=new Date(clock()).toISOString().slice(0,7),db=env.DB;
+  try{
+    const chat=await telegram("getChat",{chat_id:chatId});
+    if(String(chat?.id)!==chatId||!["group","supergroup"].includes(chat?.type)||chat.username||chat.active_usernames?.length)return blocked("destination-unverified");
+    const r=await db.prepare("UPDATE social_inbox_monthly SET warning_state='reserved' WHERE month=? AND warning_state IS NULL").bind(month).run();
+    if(r?.success!==true||r.meta?.changes!==1)return blocked("duplicate-or-unavailable");
+    let state="uncertain";
+    try{
+      const sent=await telegram("sendMessage",{chat_id:chatId,text:"HSK AI Social Inbox: достигнут порог 8 000 сообщений за "+month+" (консервативный учёт). Проверьте общий лимит Zernio 10 000; автоматические ограничения остаются активными."});
+      if(String(sent?.chat?.id)===chatId&&Number.isSafeInteger(sent.message_id)&&sent.message_id>0)state="sent";
+    }catch{}
+    const settled=await db.prepare("UPDATE social_inbox_monthly SET warning_state=? WHERE month=? AND warning_state='reserved'").bind(state,month).run();
+    return {status:settled?.success===true&&settled.meta?.changes===1?state:"uncertain"};
+  }catch{return blocked("unavailable");}
+}
