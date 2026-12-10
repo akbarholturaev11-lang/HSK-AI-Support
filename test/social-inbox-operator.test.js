@@ -1,0 +1,21 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+import {notifySocialOperator} from "../src/social-inbox-operator.js";
+import {ROUTES} from "../src/social-inbox-routes.js";
+const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),chatId="-1001234567890";
+function fixture(text="Почему так дорого?"){
+ const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","009_social_inbox_operator.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));db.exec("UPDATE social_inbox_control SET paused=0");
+ const DB={prepare(q){return {bind(...a){return {async run(){return {success:true,meta:{changes:Number(db.prepare(q).run(...a).changes)}}},async first(){return db.prepare(q).get(...a)}}}}}};
+ const env={DB,ADMIN_CHAT_ID:chatId,SOCIAL_INBOX_OPERATOR_ENABLED:"true",SOCIAL_INBOX_HUMAN_CONTROL_ENABLED:"true",SOCIAL_INBOX_EXACT_READ_ENABLED:"true",SOCIAL_INBOX_OPERATOR_ACCOUNT_IDS:route.accountId,SOCIAL_INBOX_EVENT_HMAC_SECRET:"test-only-secret-not-production-12345"};
+ const calls=[],telegram=async(method,p)=>{calls.push({method,p});return method==="getChat"?{id:Number(chatId),type:"supergroup"}:{chat:{id:Number(chatId)},message_id:1};};
+ const context={event:{accountId:route.accountId,platform:route.platform,language:route.language,channel:"comment",subjectId:"private-post",eventId:"private-comment"},text,recipientId:"private-user"};
+ return {db,env,calls,args:{route,context,telegram,leaseActive:async()=>true,clock:()=>now}};
+}
+test("selected case delivered once to configured private group without customer text or identifiers",async()=>{const f=fixture();assert.equal((await notifySocialOperator(f.env,f.args)).status,"sent");assert.equal((await notifySocialOperator(f.env,f.args)).reason,"duplicate");assert.equal(f.calls.length,2);const payload=JSON.stringify(f.calls[1].p);assert.match(payload,/Цена/);for(const v of ["Почему так дорого","private-user","private-post","private-comment"])assert.ok(!payload.includes(v));});
+test("routine, spam and secret input do not notify",async()=>{for(const text of ["HSK","Спасибо","Какие уроки есть?","password 123"]){const f=fixture(text);assert.equal((await notifySocialOperator(f.env,f.args)).status,"not-selected");assert.equal(f.calls.length,0);}});
+test("disabled, wrong scope, paused global state and expired lease never notify",async()=>{const f=fixture();for(const env of [{...f.env,SOCIAL_INBOX_OPERATOR_ENABLED:"false"},{...f.env,SOCIAL_INBOX_OPERATOR_ACCOUNT_IDS:""}])assert.equal((await notifySocialOperator(env,f.args)).status,"blocked");assert.equal((await notifySocialOperator(f.env,{...f.args,leaseActive:async()=>false})).reason,"lease");f.db.exec("UPDATE social_inbox_control SET paused=1");assert.equal((await notifySocialOperator(f.env,f.args)).reason,"paused");assert.equal(f.calls.length,0);});
+test("public group, wrong destination and private chat are rejected",async()=>{for(const chat of [{id:Number(chatId),type:"supergroup",username:"public"},{id:-123456789,type:"group"},{id:Number(chatId),type:"private"}]){const f=fixture();let n=0;assert.equal((await notifySocialOperator(f.env,{...f.args,telegram:async()=>{n++;return chat}})).reason,"destination-unverified");assert.equal(n,1);}});
+test("ambiguous send is recorded and never blindly retried",async()=>{const f=fixture();let n=0;const args={...f.args,telegram:async method=>{if(method==="getChat")return {id:Number(chatId),type:"supergroup"};n++;throw Error("timeout");}};assert.equal((await notifySocialOperator(f.env,args)).status,"uncertain");assert.equal((await notifySocialOperator(f.env,args)).reason,"duplicate");assert.equal(n,1);assert.equal(f.db.prepare("SELECT status FROM social_inbox_operator_alerts").get().status,"uncertain");});
+test("daily cap counts uncertain reservations too",async()=>{const f=fixture();for(let i=0;i<20;i++)f.db.prepare("INSERT INTO social_inbox_operator_alerts VALUES(?,?,?,?,?)").run(i.toString(16).padStart(64,"0"),"technical-issue","2026-12-10",now,"uncertain");assert.equal((await notifySocialOperator(f.env,f.args)).reason,"cap-or-duplicate");assert.equal(f.calls.filter(x=>x.method==="sendMessage").length,0);});

@@ -1,3 +1,5 @@
+import {notifySocialOperator} from "./social-inbox-operator.js";
+import {executeExactCandidate} from "./social-inbox-execution.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
 import {readExact} from "./social-inbox-exact-read.js";
@@ -8,7 +10,7 @@ import {inspectV2} from "./social-inbox-v2-read.js";
 const names={"ru-primary":["ZERNIO_RU_API_KEY","ZERNIO_API_KEY"],"tg-primary":["ZERNIO_TG_API_KEY"],"tiktok-telegram":["ZERNIO_TIKTOK_TELEGRAM_API_KEY"],"tiktok-facebook":["ZERNIO_TIKTOK_FACEBOOK_API_KEY"],"ru-facebook-threads":["ZERNIO_RU_FACEBOOK_THREADS_API_KEY"],"ru-expert":["ZERNIO_EXPERT_API_KEY"],"uz-instagram-tiktok":["ZERNIO_UZ_INSTAGRAM_TIKTOK_API_KEY"]};
 const enabled=e=>e.SOCIAL_INBOX_READ_ENABLED==="true"&&e.SOCIAL_INBOX_INGRESS_ENABLED==="true"&&e.DB?.prepare;
 const allowed=(e,r)=>r&&!r.blocked&&String(e.SOCIAL_INBOX_V2_READ_ACCOUNT_IDS??"").split(",").map(x=>x.trim()).includes(r.accountId);
-async function readRoute(env,r,channel,{clock,fetcher,locator}){
+async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTelegram,readPolicy}){
   if(!allowed(env,r))return {status:"disabled"};
   const keys=(names[r.group]??[]).map(n=>typeof env[n]==="string"?env[n].trim():"").filter(Boolean);
   if(new Set(keys).size!==1)return {status:"disabled"};
@@ -26,17 +28,35 @@ async function readRoute(env,r,channel,{clock,fetcher,locator}){
       const state=Number.isSafeInteger(result.humanAt)?await control.observeHuman(thread,result.humanAt):await control.state(thread);
       if(state.paused&&result.status==="exact-candidate"){result={...result,status:"human-paused",candidate:0,context:undefined};}
     }
+    if(item&&locator&&result.status==="exact-candidate"){
+      // Both the event claim and credential-group lock must still be owned.
+      const leaseActive=async()=>{
+        const at=clock();
+        const row=await db.prepare("SELECT 1 AS active FROM social_inbox_pending p JOIN social_inbox_read_guard g ON g.credential_group=? WHERE p.event_key=? AND p.lease_token=? AND p.status='leased' AND p.lease_until>? AND g.lease_token=? AND g.until_at>?").bind(r.group,item.event_key,item.lease_token,at,token,at).first();
+        return row?.active===1;
+      };
+      // Internal trusted policy reader is intentionally absent in production until verified.
+      // If supplied in a controlled integration, never turn a write failure into an automatic retry.
+      if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
+        const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock});
+        result={...result,status:execution.status==="verified-sent"?"reply-verified":"execution-review",candidate:0,execution};
+      }
+      // Alerts are independent from customer delivery; no mandatory approval queue.
+      if(humanEnabled&&typeof operatorTelegram==="function"){
+        try{await notifySocialOperator(env,{route:r,context:result.context,telegram:operatorTelegram,leaseActive,clock});}catch{}
+      }
+    }
     const q=await db.prepare("INSERT INTO social_inbox_read_health VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id,channel) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,requests=excluded.requests,candidate=excluded.candidate,answered=excluded.answered,unknown_count=excluded.unknown_count WHERE social_inbox_read_health.checked_at<=excluded.checked_at").bind(r.accountId,channel,now,result.status,result.requests,result.candidate,result.answered,result.unknown).run();
     if(q?.success!==true)throw Error("read health unavailable");
     // Never return exact context outside this read runner or persist it in health.
-    const {context,intent,humanAt,...safe}=result;return safe;
+    const {context,intent,humanAt,execution,...safe}=result;return safe;
   }finally{
     const delay=result?.status==="rate-limited"?result.retryMs:result?.status==="permission"?300000:60000;
     const q=await db.prepare("UPDATE social_inbox_read_guard SET until_at=? WHERE credential_group=? AND lease_token=?").bind(clock()+delay,r.group,token).run();
     if(q?.success!==true)throw Error("read guard unavailable");
   }
 }
-export async function processPendingRead(env,{clock=Date.now,fetcher=fetch}={}){
+export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,operatorTelegram,readPolicy}={}){
   if(!enabled(env))return {status:"disabled"};
   const p=createPendingStore(env.DB),now=clock(),item=await p.claim(now);
   if(!item)return {status:"empty"};
@@ -51,8 +71,8 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch}={}){
         if(!row?.locator_cipher)throw Error("exact locator unavailable");
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
-      result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found"].includes(result.status)?"retry-read":"review";
+      result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});
@@ -68,12 +88,12 @@ export function fallbackRoutes(now){
   }
   return buckets[Math.floor(now/300000)%3];
 }
-export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,scheduledTime=clock()}={}){
+export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,scheduledTime=clock(),operatorTelegram,readPolicy}={}){
   if(!enabled(env))return {status:"disabled"};
   const start=clock();
   await createPendingStore(env.DB).sweep(start);
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
-  await processPendingRead(env,{clock,fetcher});
+  await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
   // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).
   for(const r of fallbackRoutes(scheduledTime).slice(0,4)){
     if(clock()-start>=20000)break;

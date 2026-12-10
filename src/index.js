@@ -699,7 +699,7 @@ async function routeUpdate(env, update) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length),{onAccepted:()=>{if(env.SOCIAL_INBOX_READ_ENABLED==="true"&&ctx?.waitUntil)ctx.waitUntil(processPendingRead(env).catch(()=>{}));}});
+    if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length),{onAccepted:()=>{if(env.SOCIAL_INBOX_READ_ENABLED==="true"&&ctx?.waitUntil)ctx.waitUntil(processPendingRead(env,{operatorTelegram:(method,params)=>telegram(env,method,params)}).catch(()=>{}));}});
     if (request.method === "GET" && url.pathname === "/health") return ok();
     if (request.method === "GET" && url.pathname === "/activate") {
       try {
@@ -778,7 +778,7 @@ export default {
       } catch {
         // Rolling back to pre-migration D1 must not block webhook maintenance.
       }
-      if(env.SOCIAL_INBOX_READ_ENABLED==="true")try{await runSocialReadCron(env,{scheduledTime:controller.scheduledTime??Date.now()});}catch{}
+      if(env.SOCIAL_INBOX_READ_ENABLED==="true")try{await runSocialReadCron(env,{scheduledTime:controller.scheduledTime??Date.now(),operatorTelegram:(method,params)=>telegram(env,method,params)});}catch{}
       return;
     }
     if (controller.cron === "0 3 * * *") {

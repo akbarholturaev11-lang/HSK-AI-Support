@@ -1,0 +1,45 @@
+// Reuse the existing private Telegram operator group via an internal transport.
+import {operatorCategory} from "./social-inbox-ai.js";
+import {eventIdentity} from "./social-inbox-send.js";
+import {routeFor} from "./social-inbox-routes.js";
+import {detectReplyLanguage} from "./language.js";
+const labels={"price-objection":"Цена / возражение","technical-issue":"Техническая проблема","private-payment-account":"Личная оплата / аккаунт"};
+const cap=20; // conservative proposed UTC daily ceiling; reservations include ambiguous outcomes
+const blocked=reason=>({status:"blocked",reason});
+const validChat=x=>typeof x==="string"&&/^-[1-9][0-9]{5,19}$/.test(x);
+export async function notifySocialOperator(env,{route,context,telegram,leaseActive,clock=Date.now}={}){
+  if(env?.SOCIAL_INBOX_OPERATOR_ENABLED!=="true"||env.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED!=="true"||env.SOCIAL_INBOX_EXACT_READ_ENABLED!=="true"||typeof telegram!=="function"||typeof leaseActive!=="function"||!validChat(String(env.ADMIN_CHAT_ID??"")))return blocked("disabled");
+  const canonical=routeFor(route?.group,route?.accountId,route?.platform),event=context?.event;
+  if(!canonical||!event||event.accountId!==canonical.accountId||event.platform!==canonical.platform||event.language!==canonical.language||!String(env.SOCIAL_INBOX_OPERATOR_ACCOUNT_IDS??"").split(",").map(s=>s.trim()).includes(event.accountId))return blocked("scope");
+  const lang=detectReplyLanguage(event.language==="tg"?"tj":event.language,context.text??"");
+  const category=operatorCategory(context.text,lang==="tj"?"tg":lang);
+  if(!category)return {status:"not-selected"};
+  const db=env.DB,chatId=String(env.ADMIN_CHAT_ID);
+  try{
+    if(!await leaseActive())return blocked("lease");
+    const {id}=await eventIdentity(event,"operator-alert",env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+    if(await db.prepare("SELECT id FROM social_inbox_operator_alerts WHERE id=?").bind(id).first())return blocked("duplicate");
+    const control=await db.prepare("SELECT paused FROM social_inbox_control WHERE singleton=1").bind().first();
+    if(control?.paused!==0)return blocked("paused");
+    // Check configured destination against Telegram itself. No arbitrary chat from webhook input.
+    const chat=await telegram("getChat",{chat_id:chatId});
+    if(String(chat?.id)!==chatId||!["group","supergroup"].includes(chat?.type)||chat.username||chat.active_usernames?.length)return blocked("destination-unverified");
+    if(!await leaseActive())return blocked("lease");
+    const now=clock(),day=new Date(now).toISOString().slice(0,10);
+    const reservation=await db.prepare(`INSERT INTO social_inbox_operator_alerts(id,category,day,created_at,status)
+      SELECT ?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0)
+      AND (SELECT count(*) FROM social_inbox_operator_alerts WHERE day=?)<?
+      ON CONFLICT DO NOTHING`).bind(id,category,day,now,day,cap).run();
+    if(reservation?.success!==true||reservation.meta?.changes!==1)return blocked("cap-or-duplicate");
+    let status="uncertain";
+    try{
+      if(await leaseActive()){
+        const message=await telegram("sendMessage",{chat_id:chatId,text:"HSK AI Social Support\n"+labels[category]+"\n"+canonical.platform+" · "+canonical.language.toUpperCase()+" · "+canonical.group+"\nАккаунт: "+canonical.accountId+"\nВремя UTC: "+new Date(now).toISOString()+"\nСлучай: "+id.slice(0,12)+"\nПроверьте входящие в Zernio. Личные данные не пересылаются.",link_preview_options:{is_disabled:true}});
+        if(String(message?.chat?.id)===chatId&&Number.isSafeInteger(message?.message_id)&&message.message_id>0)status="sent";
+      }
+    }catch{} // Never blindly retry a Telegram send with unknown outcome.
+    const settled=await db.prepare("UPDATE social_inbox_operator_alerts SET status=? WHERE id=? AND status='reserved'").bind(status,id).run();
+    if(settled?.success!==true||settled.meta?.changes!==1)return {status:"uncertain"};
+    return {status};
+  }catch{return blocked("unavailable");}
+}
