@@ -11,7 +11,7 @@ import {createInboxStore} from "./social-inbox-store.js";
 import {verifyV2Receipt} from "./social-inbox-receipts.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {routeFor} from "./social-inbox-routes.js";
-import {persistSocialOptout} from "./social-inbox-policy.js";
+import {persistSocialOptout,recipientPolicyKey} from "./social-inbox-policy.js";
 const block=reason=>({status:"blocked",reason});
 const meta=new Set(["instagram","facebook"]);
 const sameEvent=(a,b)=>!!a&&!!b&&["accountId","platform","language","channel","subjectId","eventId","providerCommentId"].every(k=>a[k]===b[k]);
@@ -44,10 +44,12 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     if(!["new","recover"].includes(recovery.status))return block("prior-"+recovery.status);
     let draft=null;
     if(recovery.status!=="recover"){
-      draft=draftCache?await draftCache.get(context,p):null;
+      try{draft=draftCache?await draftCache.get(context,p):null;}catch{return {...block("draft-cache-unavailable"),retryRead:true};}
       if(!draft){
         draft=await draftSocialReply(env,{context,link:p.link,proof:p.aiProof,now:clock(),secret,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
-        if(draftCache&&["ai-draft","self-service-draft"].includes(draft.status))await draftCache.put(context,p,draft);
+        if(draftCache&&["ai-draft","self-service-draft"].includes(draft.status)){
+          try{await draftCache.put(context,p,draft);}catch{return {...block("draft-cache-unavailable"),retryRead:true};}
+        }
       }
     }
     const operatorNotification=draft?.operatorNotification;
@@ -92,7 +94,8 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       }
       return verifyV2Receipt({...args,key,fetcher:trackedFetch,recipientId:context.recipientId,conversationId,now:clock()});
     };
-    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive});
+    const recipientKey=await recipientPolicyKey(event,context.recipientId,secret);
+    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive});
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";
