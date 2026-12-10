@@ -1,0 +1,46 @@
+// Read-only internal policy bridge. Evidence is written only by a separately verified release process.
+// Never take proof, cutover, budget or recipient state from webhook/body/environment truth flags.
+import {routeFor,ROUTES} from "./social-inbox-routes.js";
+import {OFFICIAL_LINKS} from "./links.js";
+import {eventIdentity} from "./social-inbox-send.js";
+import {validateFreeProof} from "./social-inbox-ai.js";
+const meta=new Set(["instagram","facebook"]);
+const id=x=>typeof x==="string"&&x.length>0&&x.length<=512&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
+const integer=Number.isSafeInteger;
+const reference=x=>typeof x==="string"&&x.trim().length>0&&x.length<=512;
+const stop=/^(?:stop|unsubscribe|отписаться|стоп|не пишите(?: мне)?|дигар нанависед|нависед не|yozmang|obunani bekor qilish|ёзманг|бошқа ёзманг)[.!\s]*$/iu;
+export async function recipientPolicyKey(event,recipientId,secret){
+ if(!id(recipientId))throw Error("recipient");
+ return (await eventIdentity({accountId:event.accountId,subjectId:"recipient-optout",eventId:recipientId},"recipient-policy",secret)).id;
+}
+export function createSocialPolicyReader(env,{clock=Date.now}={}){
+ return async function readPolicy(context,{stage,action}={}){
+  const event=context?.event;
+  const route=ROUTES.find(r=>r.accountId===event?.accountId&&r.platform===event?.platform&&r.language===event?.language);
+  if(env?.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||!routeFor(route?.group,route?.accountId,route?.platform)||!id(context?.recipientId)||!integer(context?.occurredAt)||!["comment","dm"].includes(event?.channel)||!["draft","send","receipt",undefined].includes(stage))return null;
+  try{
+   const now=clock(),db=env.DB;
+   if(!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||stop.test(context.text.trim()))return null;
+   const a=await db.prepare(`SELECT e.*,a.recovery_after_at AS active_cutover FROM social_inbox_release_evidence e
+     JOIN social_inbox_account_control a ON a.account_id=e.account_id AND a.paused=0
+     JOIN social_inbox_control g ON g.singleton=1 AND g.paused=0 WHERE e.account_id=?`).bind(event.accountId).first();
+   if(!a||a.platform!==event.platform||a.credential_group!==route.group||!reference(a.evidence_ref)||!integer(a.verified_at)||!integer(a.valid_until)||a.verified_at>now||a.valid_until<=now||a.valid_until-a.verified_at>24*3600000||!integer(a.cutover_at)||a.cutover_at!==a.active_cutover||context.occurredAt<a.cutover_at||a.native_disabled!==1||a.other_senders_coordinated!==1||a.optout_complete!==1)return null;
+   const opt=await db.prepare("SELECT recipient_key FROM social_inbox_optout WHERE recipient_key=?").bind(await recipientPolicyKey(event,context.recipientId,env.SOCIAL_INBOX_EVENT_HMAC_SECRET)).first();
+   if(opt)return null;
+   const eligiblePrivateReply=event.channel==="comment"&&meta.has(event.platform)&&a.private_verified===1;
+   const eligibleConversation=event.channel==="dm"&&meta.has(event.platform)&&a.dm_verified===1;
+   const publicVerified=event.channel==="comment"&&a.public_verified===1;
+   if(event.channel==="comment"&&!publicVerified||event.channel==="dm"&&!eligibleConversation)return null;
+   if(action==="comment-private"&&!eligiblePrivateReply||action==="comment-public"&&!publicVerified||action==="conversation-reply"&&!eligibleConversation||action==="conversation-reminder")return null;
+   const u=await db.prepare("SELECT month,sent,checked_at,complete,evidence_ref FROM social_inbox_usage_evidence WHERE singleton=1").bind().first();
+   const month=new Date(now).toISOString().slice(0,7);
+   const usage=u&&reference(u.evidence_ref)&&u.complete===1&&u.month===month&&integer(u.sent)&&u.sent>=0&&integer(u.checked_at)&&now>=u.checked_at&&now-u.checked_at<=300000?{verified:true,complete:true,month,sent:u.sent,checkedAt:new Date(u.checked_at).toISOString()}:null;
+   // If private usage is unknown, do not silently change a private-first reply into a public reply.
+   if((eligiblePrivateReply||eligibleConversation)&&!usage)return null;
+   const ai=await db.prepare("SELECT proof_json,evidence_ref FROM social_inbox_ai_evidence WHERE singleton=1").bind().first();
+   let aiProof;try{const p=JSON.parse(ai?.proof_json??"null");if(reference(ai?.evidence_ref)&&validateFreeProof(p,now))aiProof=p;}catch{}
+   return {event,recipientId:context.recipientId,checkedAt:now,optedOut:false,link:OFFICIAL_LINKS.download,eligiblePrivateReply,eligibleConversation,usage,aiProof,
+     gates:{enabled:true,accountVerified:true,nativeOverlapCleared:true,freshCandidate:true,writePermissionVerified:true,afterCutover:true,otherSendersCoordinated:true,publicBudgetVerified:publicVerified}};
+  }catch{return null;}
+ };
+}

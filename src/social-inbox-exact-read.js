@@ -44,7 +44,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
   const event={accountId:route.accountId,platform:route.platform,language:route.language,subjectId:locator.subjectId,eventId:locator.eventId,channel:locator.kind==="comment"?"comment":"dm"};
   const recent=(v,max)=>Number.isFinite(time(v))&&time(v)<=now&&now-time(v)<max;
   try{
-    let text,recipientId,history=[];
+    let text,recipientId,occurredAt,history=[];
     if(event.channel==="comment"){
       const listing=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform),{allowPartial:true});
       let rows=Array.isArray(listing)?listing:listing.rows;
@@ -61,7 +61,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       if(c.from?.isOwner===true||c.isHidden===true||c.parentId||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
       if(Array.isArray(c.replies)&&c.replies.some(x=>x.from?.isOwner===true)){out.status="answered";out.answered=1;return out;}
       if(c.from?.isOwner!==false||!valid(c.from?.id)||c.canReply!==true||c.isHidden!==false||!Number.isSafeInteger(c.replyCount)||!Array.isArray(c.replies)||c.replyCount!==c.replies.length||c.replies.some(x=>x.from?.isOwner!==false)){out.unknown=1;return out;}
-      event.providerCommentId=c.id;recipientId=c.from.id;text=c.message;
+      event.providerCommentId=c.id;recipientId=c.from.id;text=c.message;occurredAt=time(c.createdTime);
     }else{
       const c=await get("/conversations/"+encodeURIComponent(event.subjectId));
       if(!scoped(c,route)||c.id!==event.subjectId||c.status!=="active"||!valid(c.participantId))throw {status:"schema"};
@@ -73,7 +73,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       if(sorted.slice(1).some(x=>time(x.createdAt)===time(m.createdAt))){out.unknown=1;return out;}
       if(m.id!==event.eventId){out.status=m.direction==="outgoing"?"answered":"superseded";out.answered=m.direction==="outgoing"?1:0;return out;}
       if(m.direction!=="incoming"||!recent(m.createdAt,24*3600000-15*60000)||m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||m.senderId!==c.participantId){out.unknown=1;return out;}
-      recipientId=c.participantId;
+      recipientId=c.participantId;occurredAt=time(m.createdAt);
       if(debounce){
         // Wait for a quiet interval and merge only the consecutive current inbound burst.
         const latest=time(m.createdAt);
@@ -93,6 +93,6 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
     }
     if(typeof text!=="string"||!text.trim()){out.unknown=1;return out;}
     // Candidate only in memory; runtime persists counts, not this content.
-    return {...out,status:"exact-candidate",candidate:1,intent:classify(text,route.language),context:{event,text,recipientId,history}};
+    return {...out,status:"exact-candidate",candidate:1,intent:classify(text,route.language),context:{event,text,recipientId,history,occurredAt}};
   }catch(e){out.status=["partial","schema","permission","rate-limited","retry"].includes(e?.status)?e.status:"retry";out.retryMs=e?.retryMs??0;return out;}
 }
