@@ -15,12 +15,14 @@ export function createPendingStore(db){
       if(r?.success!==true||!Array.isArray(r.results)||r.results.length>1)throw Error("pending claim unverified");
       return r.results[0]??null;
     },
-    async finish({eventKey,token,now,outcome}){
-      if(!valid(eventKey)||typeof token!=="string"||!Number.isSafeInteger(now)||!["done","retry-read","review"].includes(outcome))throw Error("invalid completion");
+    async finish({eventKey,token,now,outcome,retryAt}){
+      if(!valid(eventKey)||typeof token!=="string"||!Number.isSafeInteger(now)||!["done","retry-read","defer","review"].includes(outcome))throw Error("invalid completion");
       // Retry only unfinished READ work. A future sender must use separate outbound reservation.
-      const r=await db.prepare(`UPDATE social_inbox_pending SET status=CASE WHEN ?='done' THEN 'done' WHEN ?='review' OR attempts>=? THEN 'review' ELSE 'pending' END,
+      const next=Number.isSafeInteger(retryAt)?Math.max(now+60000,retryAt):now+60000;
+      const r=await db.prepare(`UPDATE social_inbox_pending SET status=CASE WHEN ?='done' THEN 'done' WHEN ?='review' OR (?='defer' AND ?>=occurred_at+CASE WHEN event_type='message.received' THEN 82800000 ELSE 259200000 END) OR (?!='defer' AND attempts>=?) THEN 'review' ELSE 'pending' END,
+        attempts=CASE WHEN ?='defer' THEN max(0,attempts-1) ELSE attempts END,
         available_at=?,lease_token=NULL,lease_until=NULL WHERE event_key=? AND status='leased' AND lease_token=? AND lease_until>?`)
-        .bind(outcome,outcome,MAX_ATTEMPTS,now+60000,eventKey,token,now).run();
+        .bind(outcome,outcome,outcome,next,outcome,MAX_ATTEMPTS,outcome,next,eventKey,token,now).run();
       if(r?.success!==true||![0,1].includes(r.meta?.changes))throw Error("pending completion unverified");
       return r.meta.changes===1;
     },
