@@ -101,7 +101,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"?clock()+Math.max(60000,result.retryMs??300000):undefined)});
   if(ok)await finishFeedback(env,{item,result,now:clock()});
   if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&!["retry-read","defer"].includes(outcome))await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
-  if(ok&&env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
+  if(ok&&env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL,draft_cached_at=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   return {status:ok?result.status:"lease-expired"};
 }
 export function fallbackRoutes(now){
@@ -119,7 +119,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
   await createPendingStore(env.DB).sweep(start);
   if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"){
     await env.DB.prepare("DELETE FROM social_inbox_ack_recovery WHERE scope IN (SELECT scope FROM social_inbox_ack_recovery WHERE created_at<? LIMIT 100)").bind(start-72*3600000).run();
-    await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE draft_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
+    await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL,draft_cached_at=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE draft_cipher IS NOT NULL AND (status IN ('done','review') OR draft_cached_at IS NULL OR draft_cached_at<?) LIMIT 100)").bind(start-3600000).run();
   }
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
   await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
