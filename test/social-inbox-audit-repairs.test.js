@@ -57,3 +57,12 @@ test("8k warning is delivered at most once to verified private operator group",a
  assert.equal((await notifySocialUsageWarning(f.env,args)).status,"sent");
  assert.equal((await notifySocialUsageWarning(f.env,args)).reason,"duplicate-or-unavailable");assert.equal(sends,1);
 });
+
+test("explicit natural opt-out in RU TJ UZ and EN; educational or quoted terms do not opt out",()=>{
+ for(const s of ["STOP","не пишите мне","Пожалуйста, больше не пишите мне","Дигар нанависед","Илтимос, ба ман дигар нанависед","Бошқа ёзманг","Boshqa yozmang","Iltimos, boshqa yozmang","Menga boshqa yozmang","Please don't message me again","a".repeat(700)+"\nSTOP"]){
+  assert.equal(isSocialOptout(s),true,s);
+ }
+ for(const s of ["Что значит STOP?","Как сказать не пишите мне на китайском?","Boshqa yozmang degani nima?","请解释 STOP","Iltimos yordam bering","Не пишите иероглиф без pinyin","\"STOP\""]){
+  assert.equal(isSocialOptout(s),false,s);
+ }
+});
