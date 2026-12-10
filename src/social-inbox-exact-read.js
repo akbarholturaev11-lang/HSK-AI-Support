@@ -22,16 +22,23 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
     if(!r.ok)throw {status:[401,402,403,404].includes(r.status)?"permission":"retry"};
     return r.json();
   }
-  async function collect(path,q,check){
+  async function collect(path,q,check,{windowStart,allowPartial=false}={}){
     const seen=new Set(),rows=new Map();let cursor;
-    for(let i=0;i<2;i++){
-      const d=await get(path,{...q,limit:25,...(cursor?{cursor}:{})});
-      if(!Array.isArray(d?.data)||d.data.length>25||typeof d.pagination?.hasMore!=="boolean"||!check(d))throw {status:"schema"};
+    for(let i=0;i<3;i++){
+      const d=await get(path,{...q,limit:100,...(cursor?{cursor}:{})});
+      if(!Array.isArray(d?.data)||d.data.length>100||typeof d.pagination?.hasMore!=="boolean"||!check(d))throw {status:"schema"};
+      if(windowStart!==undefined&&(cursor||d.pagination.hasMore)){
+        const last=[...rows.values()].at(-1);
+        if(d.data.some((x,i)=>i>0&&time(x.createdAt)>time(d.data[i-1].createdAt))||last&&d.data.length&&time(d.data[0].createdAt)>time(last.createdAt))throw {status:"schema"};
+      }
       for(const x of d.data){if(!valid(x.id)||rows.has(x.id))throw {status:"schema"};rows.set(x.id,x);}
       if(!d.pagination.hasMore){if(d.pagination.nextCursor!==null)throw {status:"schema"};return [...rows.values()];}
       cursor=d.pagination.nextCursor;
       if(!valid(cursor)||seen.has(cursor))throw {status:"schema"};seen.add(cursor);
+      // A newest-first prefix reaching strictly before the required window proves that window.
+      if(windowStart!==undefined&&d.data.length&&time(d.data.at(-1).createdAt)<windowStart)return [...rows.values()];
     }
+    if(allowPartial)return {partial:true,rows:[...rows.values()]};
     throw {status:"partial"};
   }
   const event={accountId:route.accountId,platform:route.platform,language:route.language,subjectId:locator.subjectId,eventId:locator.eventId,channel:locator.kind==="comment"?"comment":"dm"};
@@ -39,7 +46,15 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
   try{
     let text,recipientId,history=[];
     if(event.channel==="comment"){
-      const rows=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform));
+      const listing=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform),{allowPartial:true});
+      let rows=Array.isArray(listing)?listing:listing.rows;
+      if(!Array.isArray(listing)){
+        // Large post: use documented parentCommentId query; require exact parent and full child proof.
+        const d=await get("/comments",{accountId:route.accountId,postId:event.subjectId,parentCommentId:event.eventId,limit:100});
+        const p=d.parentComment;
+        if(d.meta?.platform!==route.platform||d.meta.postId!==event.subjectId||d.meta.adId||!Array.isArray(d.data)||d.data.length>100||d.pagination?.hasMore!==false||d.pagination.nextCursor!==null||!p||p.platform!==route.platform||p.platformCommentId!==event.eventId||!matchesCommentId(p.id,event)||!Number.isSafeInteger(p.replyCount)||p.replyCount!==d.data.length||d.data.some(x=>x.platform!==route.platform||!valid(x.platformCommentId)||!matchesCommentId(x.id,{...event,eventId:x.platformCommentId})||![p.id,event.eventId].includes(x.parentId)||typeof x.from?.isOwner!=="boolean")||new Set(d.data.map(x=>x.id)).size!==d.data.length)throw {status:"partial"};
+        rows=[{...p,replies:d.data}];
+      }
       const hit=rows.filter(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
       if(hit.length!==1){out.status="not-found";return out;}
       const c=hit[0];
@@ -50,7 +65,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
     }else{
       const c=await get("/conversations/"+encodeURIComponent(event.subjectId));
       if(!scoped(c,route)||c.id!==event.subjectId||c.status!=="active"||!valid(c.participantId))throw {status:"schema"};
-      const rows=await collect("/conversations/"+encodeURIComponent(event.subjectId)+"/messages",{sort:"sent-desc"},d=>d.sortApplied==="sent-desc"&&d.data.every(x=>scoped(x,route)&&x.conversationId===event.subjectId&&["incoming","outgoing"].includes(x.direction)&&Number.isFinite(time(x.createdAt))));
+      const rows=await collect("/conversations/"+encodeURIComponent(event.subjectId)+"/messages",{sort:"sent-desc"},d=>d.sortApplied==="sent-desc"&&d.data.every(x=>scoped(x,route)&&x.conversationId===event.subjectId&&["incoming","outgoing"].includes(x.direction)&&Number.isFinite(time(x.createdAt))),{windowStart:now-(observeHuman?72*3600000:3600000)});
       const sorted=rows.sort((a,b)=>time(b.createdAt)-time(a.createdAt)),m=sorted[0];
       if(observeHuman){const humanAt=latestHumanAt(rows,now);if(humanAt!==null)out.humanAt=humanAt;}
       if(locator.kind==="outgoing"){const sent=rows.find(x=>x.id===event.eventId);out.status=sent?.direction==="outgoing"?"outgoing-observed":"not-found";return out;}

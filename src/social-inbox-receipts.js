@@ -18,11 +18,11 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
     if(!r.ok)throw Error("receipt read unavailable");
     return r.json();
   }
-  async function find(path,q,check,predicate){
+  async function find(path,q,check,predicate,{exactOnly=false}={}){
     const cursors=new Set(),ids=new Set();let cursor,match=null;
-    for(let i=0;i<2;i++){
-      const d=await get(path,{...q,limit:25,...(cursor?{cursor}:{})});
-      if(!Array.isArray(d?.data)||d.data.length>25||typeof d.pagination?.hasMore!=="boolean"||!check(d))return null;
+    for(let i=0;i<3;i++){
+      const d=await get(path,{...q,limit:100,...(cursor?{cursor}:{})});
+      if(!Array.isArray(d?.data)||d.data.length>100||typeof d.pagination?.hasMore!=="boolean"||!check(d))return null;
       for(const row of d.data){
         if(!id(row.id)||ids.has(row.id))return null;
         ids.add(row.id);
@@ -32,6 +32,8 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
       cursor=d.pagination.nextCursor;
       if(!id(cursor)||cursors.has(cursor))return null;
       cursors.add(cursor);
+      // An exact scoped outgoing receipt is positive proof; older unrelated messages are not needed.
+      if(exactOnly&&match)return match;
     }
     return null; // bounded incomplete coverage never proves success
   }
@@ -53,7 +55,7 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
       if(!scope(c,event)||c.id!==cid||c.participantId!==recipientId||c.status!=="active")return uncertain();
       found=await find("/conversations/"+encodeURIComponent(cid)+"/messages",{sort:"sent-desc"},
         d=>d.sortApplied==="sent-desc"&&d.data.every(r=>scope(r,event)&&r.conversationId===cid),
-        r=>r.direction==="outgoing"&&r.message===message&&r.isDeleted!==true&&!r.contentNotRetained&&!r.deliveryError&&!r.attachments?.length&&sentStatuses.has(r.deliveryStatus)&&recent(r.createdAt));
+        r=>r.direction==="outgoing"&&r.message===message&&r.isDeleted!==true&&!r.contentNotRetained&&!r.deliveryError&&!r.attachments?.length&&sentStatuses.has(r.deliveryStatus)&&recent(r.createdAt),{exactOnly:true});
     }else return uncertain();
     return found?{status:"verified-sent",verified:true,event,action,receiptId}:uncertain();
   }catch{return uncertain();}

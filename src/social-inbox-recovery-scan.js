@@ -68,11 +68,12 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
    if(parent.status!=="active"||!valid(parent.participantId))throw {status:"schema"};
    const t=stamp(parent.updatedTime);
    if(Number.isFinite(t)&&t<=now&&now-t<24*3600000){
-    const h=await get("/conversations/"+encodeURIComponent(parent.id)+"/messages",{limit:25,sort:"sent-desc"});
-    if(!page(h,25)||h.sortApplied!=="sent-desc"||!h.data.every(m=>valid(m.id)&&scope(m,route)&&m.conversationId===parent.id&&["incoming","outgoing"].includes(m.direction)&&Number.isFinite(stamp(m.createdAt))))throw {status:"schema"};
+    const h=await get("/conversations/"+encodeURIComponent(parent.id)+"/messages",{limit:100,sort:"sent-desc"});
+    if(!page(h,100)||h.sortApplied!=="sent-desc"||!h.data.every(m=>valid(m.id)&&scope(m,route)&&m.conversationId===parent.id&&["incoming","outgoing"].includes(m.direction)&&Number.isFinite(stamp(m.createdAt))))throw {status:"schema"};
     const rows=h.data.sort((a,b)=>stamp(b.createdAt)-stamp(a.createdAt)),m=rows[0];
-    // Exact read currently requires bounded complete history; do not treat busy conversations as proven.
-    if(h.pagination.hasMore||!m||rows.slice(1).some(x=>stamp(x.createdAt)===stamp(m.createdAt)))out.unknown++;
+    // A validated newest-first prefix may nominate the latest inbound; exact reader must prove its safety window before sending.
+    const prefixOk=!h.pagination.hasMore||(h.data.length>=2&&h.data.every((x,i)=>i===0||stamp(x.createdAt)<=stamp(h.data[i-1].createdAt))&&stamp(h.data.at(-1).createdAt)<stamp(m.createdAt));
+    if(!prefixOk||!m||new Set(rows.map(x=>x.id)).size!==rows.length||rows.slice(1).some(x=>stamp(x.createdAt)===stamp(m.createdAt)))out.unknown++;
     else if(m.direction==="outgoing")out.answered++;
     else if(m.senderId===parent.participantId&&!m.isDeleted&&!m.contentNotRetained&&!m.noRenderableContent&&!m.attachments?.length&&typeof m.message==="string"&&m.message.trim())await queue({kind:"dm",subjectId:parent.id,eventId:m.id},stamp(m.createdAt));
     else out.unknown++;
