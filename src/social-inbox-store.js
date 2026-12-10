@@ -12,15 +12,16 @@ async function run(db,sql,args){
     return r.meta.changes;
   }catch{throw safeError();}
 }
-export function createInboxStore(db,{requireThreadControl=false,requireAccountControl=false}={}){
+export function createInboxStore(db,{requireThreadControl=false,requireAccountControl=false,requireRecipientControl=false}={}){
   if(!db?.prepare)throw safeError();
   return {
     // Caller derives HMAC scope and action identity; never pass raw customer identifiers.
     // Single SQLite statement plus trigger atomically reserves and increments global budget.
-    async reserve({id,scope,action,now,usage,gates,receiptType,threadKey,accountId}={}){
+    async reserve({id,scope,action,now,usage,gates,receiptType,threadKey,accountId,recipientKey}={}){
       if(!hash(id)||!hash(scope)||!actions.has(action)||!Number.isSafeInteger(now)||now<0||now>8640000000000000)return blocked("invalid-request");
       if(requireAccountControl&&(typeof accountId!=="string"||!/^([a-f0-9]{24})$/.test(accountId)))return blocked("account-control-unverified");
       if(requireThreadControl&&!hash(threadKey))return blocked("thread-control-unverified");
+      if(requireRecipientControl&&!hash(recipientKey))return blocked("recipient-control-unverified");
       if(!gatesRequired.every(k=>gates?.[k]===true))return blocked("write-gate");
       if(action==="conversation-reminder"&&gates.reminderEligibilityVerified!==true)return blocked("reminder-gate");
       const month=new Date(now).toISOString().slice(0,7);
@@ -45,7 +46,8 @@ export function createInboxStore(db,{requireThreadControl=false,requireAccountCo
         AND (?='' OR EXISTS(SELECT 1 FROM social_inbox_events WHERE scope=? AND action='comment-private' AND status=?))
         ${requireThreadControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)":""}
         ${requireAccountControl?"AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)":""}
-        ON CONFLICT DO NOTHING`,[id,scope,action,attempt,month,now,isPublic?1:0,month,sent,expected,scope,expected,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[])]);
+        ${requireRecipientControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_optout WHERE recipient_key=?)":""}
+        ON CONFLICT DO NOTHING`,[id,scope,action,attempt,month,now,isPublic?1:0,month,sent,expected,scope,expected,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[]),...(requireRecipientControl?[recipientKey]:[])]);
       if(!n)return blocked("paused-duplicate-budget-or-private-outcome");
       // Read-only warning may lag if unavailable; reservation remains consumed and no blind retry.
       let warning=null;
@@ -55,14 +57,15 @@ export function createInboxStore(db,{requireThreadControl=false,requireAccountCo
       return {status:"reserved",attempt,warning};
     },
     // Final fail-closed read after reservation; a pause during reservation cannot start a POST.
-    async canSend({id,attempt,threadKey,accountId}={}){
-      if(!hash(id)||typeof attempt!=="string"||(requireThreadControl&&!hash(threadKey))||(requireAccountControl&&!/^[a-f0-9]{24}$/.test(accountId??"")))return false;
+    async canSend({id,attempt,threadKey,accountId,recipientKey}={}){
+      if(!hash(id)||typeof attempt!=="string"||(requireThreadControl&&!hash(threadKey))||(requireAccountControl&&!/^[a-f0-9]{24}$/.test(accountId??""))||(requireRecipientControl&&!hash(recipientKey)))return false;
       try{
         const r=await db.prepare(`SELECT 1 AS allowed FROM social_inbox_events e WHERE e.id=? AND e.attempt=? AND e.status='reserved'
           AND EXISTS(SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0)
           ${requireThreadControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)":""}
-          ${requireAccountControl?"AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)":""}`)
-          .bind(id,attempt,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[])).first();
+          ${requireAccountControl?"AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)":""}
+          ${requireRecipientControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_optout WHERE recipient_key=?)":""}`)
+          .bind(id,attempt,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[]),...(requireRecipientControl?[recipientKey]:[])).first();
         return r?.allowed===1;
       }catch{return false;}
     },
