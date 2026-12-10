@@ -1,3 +1,4 @@
+import {exportDailyFeedback} from "./social-inbox-feedback.js";
 import {createSocialPolicyReader} from "./social-inbox-policy.js";
 import {processPendingRead,runSocialReadCron} from "./social-inbox-read-runner.js";
 import {handleSocialWebhook} from "./social-inbox-webhook.js";
@@ -794,6 +795,7 @@ export default {
         env.DB.prepare("DELETE FROM tickets WHERE updated_at < ?").bind(now - 90 * 86400),
         env.DB.prepare("DELETE FROM admin_links WHERE ticket_id NOT IN (SELECT id FROM tickets)")
       ]);
+      if(env.SOCIAL_INBOX_FEEDBACK_ENABLED==="true")await exportDailyFeedback(env,{now:controller.scheduledTime??Date.now()});
     }
   }
 };

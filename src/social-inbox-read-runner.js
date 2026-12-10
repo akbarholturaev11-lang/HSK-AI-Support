@@ -1,3 +1,4 @@
+import {observeFeedback,finishFeedback} from "./social-inbox-feedback.js";
 import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
 import {notifySocialOperator} from "./social-inbox-operator.js";
 import {executeExactCandidate} from "./social-inbox-execution.js";
@@ -28,6 +29,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       return row?.active===1;
     };
     result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):recoveryEnabled?await scanRecoveryPage(env,{route:r,key:keys[0],channel,fetcher,now,clock,leaseActive:recoveryLease,leaseToken:token}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
+    if(item&&locator)await observeFeedback(env,{route:r,locator,item,result,now:clock()});
     if(humanEnabled&&locator&&["dm","outgoing","comment"].includes(locator.kind)){
       const thread=await socialThreadKey({accountId:r.accountId,platform:r.platform,channel:locator.kind==="comment"?"comment":"dm",subjectId:locator.subjectId,eventId:locator.eventId},env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
       const control=createHumanControl(db);
@@ -82,6 +84,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});
+  if(ok)await finishFeedback(env,{item,result,now:clock()});
   if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&outcome!=="retry-read")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   return {status:ok?result.status:"lease-expired"};
 }
