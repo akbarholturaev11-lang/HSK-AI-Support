@@ -4,6 +4,7 @@ import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {executeExactCandidate} from "../src/social-inbox-execution.js";
 import {createDraftCache} from "../src/social-inbox-draft-cache.js";
+import {recipientPolicyKey} from "../src/social-inbox-policy.js";
 import {readExact} from "../src/social-inbox-exact-read.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 import {socialThreadKey,createHumanControl} from "../src/social-inbox-human.js";
@@ -14,7 +15,7 @@ const gates={enabled:true,accountVerified:true,nativeOverlapCleared:true,freshCa
 const page=(data,extra={})=>({data,pagination:{hasMore:false,nextCursor:null},...extra});
 const reply=(d,status=200)=>({ok:true,status,json:async()=>d});
 function fixture(text="HSK"){
-  const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","008_social_inbox_human.sql","010_social_inbox_account_control.sql","011_social_inbox_ack_recovery.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));db.exec("UPDATE social_inbox_control SET paused=0");db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?)").run(route.accountId,now);
+  const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","008_social_inbox_human.sql","010_social_inbox_account_control.sql","011_social_inbox_ack_recovery.sql","014_social_inbox_policy.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));db.exec("UPDATE social_inbox_control SET paused=0");db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?)").run(route.accountId,now);
   const DB={prepare(q){return {bind(...a){return {async run(){return {success:true,meta:{changes:Number(db.prepare(q).run(...a).changes)}}},async first(){return db.prepare(q).get(...a)}}}}}};
   const env={DB,SOCIAL_INBOX_EXECUTION_ENABLED:"true",SOCIAL_INBOX_EXACT_READ_ENABLED:"true",SOCIAL_INBOX_HUMAN_CONTROL_ENABLED:"true",SOCIAL_INBOX_EVENT_HMAC_SECRET:secret};
   const writes=[],outgoing=[];
@@ -97,4 +98,39 @@ test("429 on reserved POST or independent receipt stays uncertain, carries Retry
   assert.equal(result.status,"uncertain");assert.equal(result.retryMs,900000);assert.notEqual(result.pendingAck,true);
   const replay=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(replay.reason,"prior-uncertain");assert.equal(writes,1);
  }
+});
+
+test("D1 draft persistence failure requeues before reservation and recovers with no second inference",async()=>{
+ const f=fixture("Какие уроки есть в приложении?"),initial=await f.initial();
+ for(const p of ["004_social_inbox_ingress.sql","007_social_inbox_ai_budget.sql","016_social_inbox_audit_repairs.sql"])f.db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
+ const item={event_key:"b".repeat(64),account_id:route.accountId,lease_token:"lease"};
+ f.db.prepare("INSERT INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at,status,lease_token,lease_until) VALUES(?,?,?,?,?,?,'leased',?,?)").run(item.event_key,item.account_id,"comment.received",now,now,now,item.lease_token,now+60000);
+ f.env.SOCIAL_INBOX_LOCATOR_KEY="a".repeat(64);f.env.SOCIAL_INBOX_AI_DRAFT_ENABLED="true";
+ const original=f.env.DB.prepare.bind(f.env.DB);
+ f.env.DB.prepare=q=>({bind(...args){return {...original(q).bind(...args),q,args}}});
+ f.env.DB.batch=async stmts=>{f.db.exec("BEGIN");try{const out=stmts.map(x=>({success:true,meta:{changes:Number(f.db.prepare(x.q).run(...x.args).changes)}}));f.db.exec("COMMIT");return out;}catch(e){f.db.exec("ROLLBACK");throw e;}};
+ let calls=0;
+ f.env.AI={run:async()=>{calls++;return {response:JSON.stringify({action:"answer",answer:"В приложении есть уроки HSK."})}}};
+ f.env.KB={get:async path=>({json:async()=>({topic:path.split("/")[1].replace(".json",""),source_commit:"a".repeat(40),facts:["HSK AI offers HSK lessons."]})})};
+ const aiProof={verified:true,freePlanHardLimitVerified:true,accountWideComplete:true,modelCostUpperBoundVerified:true,day:"2026-12-10",checkedAt:now,usedNeurons:0,maxNeuronsPerCall:100,socialDailyNeurons:2000,telegramReserveNeurons:3000,maxCalls:20};
+ const readPolicy=async(c,o)=>({...await f.args.readPolicy(c,o),aiProof});
+ const draftCache=createDraftCache(f.env,item,{clock:()=>now,leaseActive:async()=>true});
+ f.db.exec("CREATE TRIGGER reject_draft BEFORE UPDATE OF draft_cipher ON social_inbox_pending BEGIN SELECT RAISE(ABORT,'test'); END;");
+ const first=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
+ assert.equal(first.retryRead,true);assert.equal(first.reason,"draft-cache-unavailable");assert.equal(calls,1);assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,0);
+ f.db.exec("DROP TRIGGER reject_draft");
+ const second=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
+ assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,2);
+});
+
+test("opt-out committed after fresh policy but before reservation denies every write",async()=>{
+ const f=fixture(),initial=await f.initial(),k=await recipientPolicyKey(event,recipientId,secret);
+ const r=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>{if(o.action)f.db.prepare("INSERT OR IGNORE INTO social_inbox_optout VALUES(?)").run(k);return f.args.readPolicy(c,o);}});
+ assert.equal(r.status,"blocked");assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,0);
+});
+test("opt-out committed after reservation prevents provider POST with definitive non-send",async()=>{
+ const f=fixture(),initial=await f.initial(),k=await recipientPolicyKey(event,recipientId,secret),original=f.env.DB.prepare.bind(f.env.DB);
+ f.env.DB.prepare=q=>{const stmt=original(q);return {bind(...args){const bound=stmt.bind(...args);if(!q.includes("INSERT INTO social_inbox_events"))return bound;return {...bound,async run(){const r=await bound.run();f.db.prepare("INSERT OR IGNORE INTO social_inbox_optout VALUES(?)").run(k);return r;}};}};};
+ await executeExactCandidate(f.env,{...f.args,initial});
+ assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT status FROM social_inbox_events").get().status,"definitive-not-sent");
 });
