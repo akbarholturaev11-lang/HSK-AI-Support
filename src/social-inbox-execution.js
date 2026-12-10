@@ -58,9 +58,20 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     if(planned.action==="private-then-public-draft"&&!await prepareAckRecovery(env.DB,context,secret,draft.language,clock()))return safe(block("recovery-state-unavailable"));
     // Re-read the exact source before each action. Never call the AI again to compare plans.
     let retryMs=0;
+    // Observe 429 on every transport stage, including POST, recipient resolver
+    // and receipt GET. Preserve uncertainty; never retry a reserved write.
+    const trackedFetch=async(...args)=>{
+      const response=await fetcher(...args);
+      if(response.status===429){
+        const h=response.headers?.get?.("Retry-After");
+        const n=h&&(/^\d+$/.test(h)?Number(h)*1000:Date.parse(h)-clock());
+        retryMs=Math.max(retryMs,Number.isFinite(n)?Math.max(300000,Math.min(n,86400000)):300000);
+      }
+      return response;
+    };
     const refresh=async(e,{action,previous}={})=>{
       if(!sameEvent(e,event)||!await leaseActive())return null;
-      const fresh=await readExact({route,locator,key,now:clock(),fetcher,observeHuman:true,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"});
+      const fresh=await readExact({route,locator,key,now:clock(),fetcher:trackedFetch,observeHuman:true,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"});
       if(fresh.optoutRecipient)await persistSocialOptout(env,route,fresh.optoutRecipient);
       if(fresh.status==="rate-limited")retryMs=Math.max(retryMs,fresh.retryMs??300000);
       if(fresh.status!=="exact-candidate"||!sameEvent(fresh.context.event,event)||fresh.context.recipientId!==context.recipientId||
@@ -76,15 +87,15 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
         const receiptPolicy=await readPolicy(context,{stage:"receipt",action:args.action,receiptId:args.receiptId});
         if(!proofValid(receiptPolicy,context,clock())||!await leaseActive())return null;
         conversationId=receiptPolicy.conversationVerified===true?receiptPolicy.conversationId:
-          await resolvePrivateConversation({event,recipientId:context.recipientId,key,fetcher});
+          await resolvePrivateConversation({event,recipientId:context.recipientId,key,fetcher:trackedFetch});
         if(!conversationId||!await leaseActive())return null;
       }
-      return verifyV2Receipt({...args,key,fetcher,recipientId:context.recipientId,conversationId,now:clock()});
+      return verifyV2Receipt({...args,key,fetcher:trackedFetch,recipientId:context.recipientId,conversationId,now:clock()});
     };
-    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true,leaseActive});
+    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive});
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";
-    return {...safe(result),...(pendingAck?{pendingAck:true,retryMs}:{}),...(retryRead?{retryRead:true,retryMs}: {})};
+    return {...safe(result),...(pendingAck?{pendingAck:true}:{}),...(retryRead?{retryRead:true,retryMs}:{}),...(retryMs>0?{retryMs}:{})};
   }catch{return block("execution-unavailable");}
 }
