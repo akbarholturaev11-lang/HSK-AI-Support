@@ -102,12 +102,12 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
   }
   if(plan.action==="private-then-public-draft"){
     const priv=await step("comment-private",plan.privateMessage);
-    if(priv.status!=="verified-sent")return {status:priv.status,privateStatus:priv.status,publicStatus:"not-attempted",rateLimited:priv.rateLimited===true};
+    if(priv.status!=="verified-sent")return {status:priv.status,reason:priv.reason,privateStatus:priv.status,publicStatus:"not-attempted",warning:priv.warning===true,rateLimited:priv.rateLimited===true};
     const msg=choosePublicAfterPrivate(plan,priv);
     if(!msg)return {status:"uncertain",publicStatus:"not-attempted"};
     const pub=await step("comment-public",msg,"private-ack",priv);
     return {status:pub.status,privateStatus:"verified-sent",publicStatus:pub.status,warning:priv.warning===true,rateLimited:pub.rateLimited===true};
   }
   const r=await step(plan.action==="dm-draft"?"conversation-reply":"comment-public",plan.message,plan.action==="public-draft"?"ordinary-public":undefined);
-  return {status:r.status,warning:r.warning===true,rateLimited:r.rateLimited===true};
+  return {status:r.status,reason:r.reason,warning:r.warning===true,rateLimited:r.rateLimited===true};
 }
