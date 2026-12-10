@@ -85,6 +85,6 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";
-    return {...safe(result),...(pendingAck?{pendingAck:true}:{}),...(retryRead?{retryRead:true,retryMs}: {})};
+    return {...safe(result),...(pendingAck?{pendingAck:true,retryMs}:{}),...(retryRead?{retryRead:true,retryMs}: {})};
   }catch{return block("execution-unavailable");}
 }
