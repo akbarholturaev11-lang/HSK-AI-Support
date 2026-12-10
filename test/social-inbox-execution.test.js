@@ -76,3 +76,25 @@ test("transient exact recheck after actual Gemma draft reuses durable answer wit
  const second=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
  assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,2);
 });
+
+test("verified private reply then 429 on public preflight preserves full wait and recovers ACK only",async()=>{
+ const f=fixture(),initial=await f.initial();
+ const throttle=async(u,o)=>o.method==="GET"&&f.writes.length===1&&new URL(u).pathname.endsWith("/comments")?{ok:false,status:429,headers:new Headers({"Retry-After":"600"})}:f.args.fetcher(u,o);
+ const first=await executeExactCandidate(f.env,{...f.args,initial,fetcher:throttle});
+ assert.equal(first.privateStatus,"verified-sent");assert.equal(first.pendingAck,true);assert.equal(first.retryMs,600000);assert.equal(f.writes.length,1);
+ const second=await executeExactCandidate(f.env,{...f.args,initial});
+ assert.equal(second.publicStatus,"verified-sent");assert.equal(f.writes.length,2);assert.ok(f.writes[1].url.endsWith("/replies"));
+});
+test("429 on reserved POST or independent receipt stays uncertain, carries Retry-After and never resends",async()=>{
+ for(const stage of ["post","receipt"]){
+  const f=fixture(),initial=await f.initial();let writes=0;
+  const fetcher=async(u,o)=>{
+   if(o.method==="POST"){writes++;if(stage==="post")return {ok:false,status:429,headers:new Headers({"Retry-After":"900"})};}
+   if(stage==="receipt"&&o.method==="GET"&&writes===1)return {ok:false,status:429,headers:new Headers({"Retry-After":"900"})};
+   return f.args.fetcher(u,o);
+  };
+  const result=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
+  assert.equal(result.status,"uncertain");assert.equal(result.retryMs,900000);assert.notEqual(result.pendingAck,true);
+  const replay=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(replay.reason,"prior-uncertain");assert.equal(writes,1);
+ }
+});
