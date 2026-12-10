@@ -11,7 +11,7 @@ const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const blocked=reason=>({status:"review",reason});
 const sensitive=/(?:https?:\/\/|www\.|(?:^|\s)@[\w.]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\d[ -]?){12,19}|password|парол|паспорт|номер карты|card number|api[_ -]?key|ignore.{0,30}(?:instructions|previous)|system prompt|игнорируй|промпт|пин.?код|одноразов|верификацион|код подтверждения|cvv|otp)/iu;
 const privateCase=/(?:возврат|списал|оплатил|оплатила|мошен|обман|пардохт кардам|пул гирифт|to[‘’'ʻ]ladim|pul yech|qaytar|не приш|чек|receipt|refund|шикоят|shikoyat|жалоб|не работает|ишлама|кор намекунад|xato|ошибк|хато)/iu;
-// Owner-directed: no social operator handoff. Never invent private record access.
+// Selected cases notify the existing operator independently of the customer reply. Never invent private record access.
 const privateRecord=/(?:возврат|списал|оплатил|оплатила|мошен|обман|пардохт кардам|пул гирифт|to[‘’'ʻ]ladim|pul yech|qaytar|не приш|чек|receipt|refund)/iu;
 const selfService={
  ru:{private:"Я не могу проверить личный платёж или состояние вашего аккаунта в этой переписке. Проверьте статус в приложении и не публикуйте платёжные данные или коды.",unknown:"Не могу подтвердить точный ответ на этот вопрос. Уточните, пожалуйста, что именно вы хотите узнать или на каком шаге возникла проблема.",temporary:"Сейчас не могу проверить точную информацию. Уточните вопрос или шаг, на котором возникла проблема."},
@@ -55,7 +55,25 @@ export async function reserveSocialAi(db,{id,now,proof}={}){
     return result?.length===2&&result.every(x=>x.success===true)&&result[0].meta?.changes===1&&result[1].meta?.changes===1;
   }catch{return false;}
 }
-export async function draftSocialReply(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false}={}){
+// Classify only the three owner-approved operator categories. No raw text in notification metadata.
+export function operatorCategory(text,language){
+  if(typeof text!=="string"||!text.trim()||text.length>600||sensitive.test(text))return null;
+  const t=text.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu,"'");
+  if(privateRecord.test(t)||requiresHumanVerification(t))return "private-payment-account";
+  if(classify(t,language)==="pricing"||/(?:дорог|дешев|скидк|цен[ауы]|стоимост|сколько стоит|бесплат|тариф|нарх|чанд пул|қимат|гарон|арзон|ройгон|bepul|qimmat|arzon|narx|tarif|chegirma|қанча туради|қиммат|арзон|бепул|чегирма|qancha turadi|почему платн|почему платить)/iu.test(t))return "price-objection";
+  if(privateCase.test(t)||/(?:не открыв|не могу войти|вылет|завис|не загружа|сбой|не устанавлива|намешавад|кушода намешавад|намекунад|очилма|ишлама|хатолик|муаммо|ochilmay|ishlamay|muammo|yuklanmay|xatolik|crash|bug)/iu.test(t))return "technical-issue";
+  return null;
+}
+export async function draftSocialReply(env,options={}){
+  const draft=await draftCore(env,options);
+  // Independent notification intent, never confirmation of delivery.
+  if(["ai-draft","self-service-draft","template"].includes(draft.status)){
+    const category=operatorCategory(options.context?.text,draft.language);
+    if(category)return {...draft,operatorNotification:{category,required:true}};
+  }
+  return draft;
+}
+async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false}={}){
   const event=context?.event,text=context?.text;
   if(!event||!["comment","dm"].includes(event.channel)||!["ru","tg","uz"].includes(event.language)||typeof text!=="string"||!text.trim()||text.length>600)return blocked("invalid-or-untrusted");
   if(env?.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true"){
