@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {scanRecoveryPage} from "../src/social-inbox-recovery-scan.js";
+import {recipientPolicyKey} from "../src/social-inbox-policy.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString(),token="lease";
 const scope={accountId:route.accountId,platform:route.platform},meta={accountsQueried:1,accountsFailed:0,failedAccounts:[]};
@@ -10,7 +11,7 @@ const page=(data,meta,nextCursor=null)=>({data,meta,pagination:{hasMore:nextCurs
 const response=d=>({ok:true,status:200,json:async()=>d});
 const comment=p=>({id:route.accountId+":"+p+":c",platformCommentId:"c",platform:route.platform,createdTime:at,from:{id:"private-person",isOwner:false},isHidden:false,canReply:true,replyCount:0,replies:[],message:"private text"});
 function fixture(){
- const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","004_social_inbox_ingress.sql","005_social_inbox_read_health.sql","006_social_inbox_locator.sql","010_social_inbox_account_control.sql","012_social_inbox_recovery.sql","013_social_inbox_recovery_cursor.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
+ const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","004_social_inbox_ingress.sql","005_social_inbox_read_health.sql","006_social_inbox_locator.sql","010_social_inbox_account_control.sql","012_social_inbox_recovery.sql","013_social_inbox_recovery_cursor.sql","014_social_inbox_policy.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
  db.exec("UPDATE social_inbox_control SET paused=0");db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?,?)").run(route.accountId,now,now-60000);db.prepare("INSERT INTO social_inbox_read_guard VALUES(?,?,?)").run(route.group,token,now+60000);
  const DB={prepare(q){return{bind(...a){return{async run(){return{success:true,meta:{changes:Number(db.prepare(q).run(...a).changes)}}},async first(){return db.prepare(q).get(...a)}}}}}};
  const env={DB,SOCIAL_INBOX_RECOVERY_ENABLED:"true",SOCIAL_INBOX_EXACT_READ_ENABLED:"true",SOCIAL_INBOX_EXECUTION_ENABLED:"true",SOCIAL_INBOX_EVENT_HMAC_SECRET:"test-only-32-byte-secret-minimum-value",SOCIAL_INBOX_LOCATOR_KEY:"a".repeat(64)};
@@ -29,3 +30,41 @@ test("queue failure keeps page checkpoint and old history is excluded",async()=>
 test("DM latest scoped participant queues; incomplete history remains unknown",async()=>{const f=fixture(),c={id:"conv",...scope,status:"active",participantId:"person",updatedTime:at},m={id:"m",...scope,conversationId:c.id,senderId:"person",direction:"incoming",createdAt:at,message:"hi"};const get=more=>async u=>response(u.pathname.endsWith("/conversations")?page([c],meta):{...page([m],{},more?"next":null),sortApplied:"sent-desc"});assert.equal((await f.run(get(true),{channel:"dm"})).unknown,1);assert.equal((await f.run(get(false),{channel:"dm"})).candidate,1);});
 
 test("ordered partial DM prefix nominates latest only; later exact read remains mandatory",async()=>{const f=fixture(),c={id:"conv",...scope,status:"active",participantId:"person",updatedTime:at},m={id:"m",...scope,conversationId:c.id,senderId:"person",direction:"incoming",createdAt:at,message:"hi"},old={...m,id:"old",createdAt:new Date(now-2000).toISOString()};const get=rows=>async u=>response(u.pathname.endsWith("/conversations")?page([c],meta):{...page(rows,{},"next"),sortApplied:"sent-desc"});assert.equal((await f.run(get([old,m]),{channel:"dm"})).candidate,0);assert.equal((await f.run(get([m,old]),{channel:"dm"})).candidate,1);});
+
+test("recovery persists exact STOP even after owner reply or closed comment eligibility",async()=>{
+ const f=fixture(),p="p",stop={...comment(p),message:"Пожалуйста, больше не пишите мне",canReply:false,replyCount:1,replies:[{from:{isOwner:true}}]};
+ const fetcher=async u=>response(u.pathname.endsWith("/posts")?page([{id:p,...scope}],meta):page([stop],{platform:route.platform,postId:p}));
+ assert.equal((await f.run(fetcher)).status,"scan-cycle-end");
+ const k=await recipientPolicyKey({accountId:route.accountId},"private-person",f.env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+ assert.equal(f.db.prepare("SELECT recipient_key FROM social_inbox_optout").get().recipient_key,k);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending").get().n,0);
+});
+test("recovery preserves STOP in scoped DM history despite newer outgoing and >24h age",async()=>{
+ const f=fixture(),older=new Date(now-25*3600000).toISOString(),c={id:"conv",...scope,status:"active",participantId:"person",updatedTime:older};
+ const stop={id:"stop",...scope,conversationId:c.id,senderId:"person",direction:"incoming",createdAt:older,message:"STOP"},out={...stop,id:"out",direction:"outgoing",createdAt:at,message:"already sent"};
+ const fetcher=async u=>response(u.pathname.endsWith("/conversations")?page([c],meta):{...page([out,stop],{}),sortApplied:"sent-desc"});
+ assert.equal((await f.run(fetcher,{channel:"dm"})).status,"scan-cycle-end");
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_optout").get().n,1);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending").get().n,0);
+});
+test("failed STOP persistence keeps cursor unchanged; retry persists before advance",async()=>{
+ const f=fixture(),p="p",fetcher=async u=>response(u.pathname.endsWith("/posts")?page([{id:p,...scope}],meta):page([{...comment(p),message:"STOP"}],{platform:route.platform,postId:p}));
+ f.db.exec("CREATE TRIGGER reject_stop BEFORE INSERT ON social_inbox_optout BEGIN SELECT RAISE(ABORT,'test'); END;");
+ assert.equal((await f.run(fetcher)).status,"retry");assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_recovery_cursor").get().n,0);
+ f.db.exec("DROP TRIGGER reject_stop");assert.equal((await f.run(fetcher)).status,"scan-cycle-end");assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_optout").get().n,1);
+});
+test("rejected parent or child cursor resets only checkpoint, retains dedupe and restarts bounded read",async()=>{
+ for(const mode of ["parent","child"]){
+  const f=fixture(),p="p";let phase=0;
+  const fetcher=async u=>{
+   const parent=u.pathname.endsWith("/posts"),cursor=u.searchParams.get("cursor");
+   if(phase===1&&cursor)return {ok:false,status:400};
+   if(phase===2)assert.equal(cursor,null);
+   return response(parent?page([{id:p,...scope}],meta,mode==="parent"?"parent-next":null):page([comment(p)],{platform:route.platform,postId:p},mode==="child"?"child-next":null));
+  };
+  assert.equal((await f.run(fetcher)).status,"scan-progress");phase=1;
+  assert.equal((await f.run(fetcher)).status,"scan-cursor-reset");phase=2;
+  assert.equal((await f.run(fetcher)).status,"scan-progress");
+  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending").get().n,1);
+ }
+});
