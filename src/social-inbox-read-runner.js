@@ -98,8 +98,9 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
       outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified","opted-out"].includes(result.status)?"done":(["rate-limited","cooldown","debounce-wait","policy-pending"].includes(result.status)||(result.status==="ack-pending"&&result.retryMs>0))?"defer":["retry","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
+  // Finish feedback while the exact lease is still held. Late workers cannot overwrite a newer result.
+  await finishFeedback(env,{item,result,now:clock()});
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"||result.retryMs>0?clock()+Math.max(60000,result.retryMs||300000):undefined)});
-  if(ok)await finishFeedback(env,{item,result,now:clock()});
   if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&!["retry-read","defer"].includes(outcome))await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   if(ok&&env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL,draft_cached_at=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   return {status:ok?result.status:"lease-expired"};
