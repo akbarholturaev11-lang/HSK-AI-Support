@@ -9,6 +9,16 @@ const id=x=>typeof x==="string"&&x.length>0&&x.length<=512&&x!=="."&&x!==".."&&!
 const integer=Number.isSafeInteger;
 const reference=x=>typeof x==="string"&&x.trim().length>0&&x.length<=512;
 const stop=/^(?:stop|unsubscribe|отписаться|стоп|не пишите(?: мне)?|дигар нанависед|нависед не|yozmang|obunani bekor qilish|ёзманг|бошқа ёзманг)[.!\s]*$/iu;
+export function isSocialOptout(text){
+  return typeof text==="string"&&text.normalize("NFKC").split(/\r?\n/).some(line=>stop.test(line.trim()));
+}
+export async function persistSocialOptout(env,route,recipientId){
+  if(!routeFor(route?.group,route?.accountId,route?.platform)||!id(recipientId))throw Error("invalid optout scope");
+  const key=await recipientPolicyKey({accountId:route.accountId},recipientId,env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+  const row=await env.DB.prepare("INSERT OR IGNORE INTO social_inbox_optout(recipient_key) VALUES(?)").bind(key).run();
+  if(row?.success!==true||![0,1].includes(row.meta?.changes))throw Error("optout persistence unavailable");
+  return true;
+}
 export async function recipientPolicyKey(event,recipientId,secret){
  if(!id(recipientId))throw Error("recipient");
  return (await eventIdentity({accountId:event.accountId,subjectId:"recipient-optout",eventId:recipientId},"recipient-policy",secret)).id;
@@ -20,7 +30,7 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
   if(env?.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||!routeFor(route?.group,route?.accountId,route?.platform)||!id(context?.recipientId)||!integer(context?.occurredAt)||!["comment","dm"].includes(event?.channel)||!["draft","send","receipt",undefined].includes(stage))return null;
   try{
    const now=clock(),db=env.DB;
-   if(!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||stop.test(context.text.trim()))return null;
+   if(!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||isSocialOptout(context.text))return null;
    const a=await db.prepare(`SELECT e.*,a.recovery_after_at AS active_cutover FROM social_inbox_release_evidence e
      JOIN social_inbox_account_control a ON a.account_id=e.account_id AND a.paused=0
      JOIN social_inbox_control g ON g.singleton=1 AND g.paused=0 WHERE e.account_id=?`).bind(event.accountId).first();
