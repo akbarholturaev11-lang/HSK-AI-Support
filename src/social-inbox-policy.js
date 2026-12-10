@@ -10,7 +10,7 @@ const integer=Number.isSafeInteger;
 const reference=x=>typeof x==="string"&&x.trim().length>0&&x.length<=512;
 // Match complete requests, not quoted words or educational questions. Normalize
 // punctuation/apostrophes but preserve anchored meaning; do not infer consent.
-const stop=/^(?:stop|unsubscribe|opt out|(?:please )?(?:do not|don't) (?:message|contact|text) me(?: again)?|отписаться|стоп|(?:пожалуйста )?(?:больше )?не (?:пишите|пиши|присылайте|отправляйте)(?: мне)?(?: больше)?(?: сообщения| уведомления)?(?: пожалуйста)?|(?:илтимос )?(?:дигар )?(?:ба ман )?нанависед(?: дигар)?|нависед не|(?:илтимос )?(?:менга )?(?:бошқа|бошка) ёзманг(?: илтимос)?|(?:илтимос )?ёзманг|(?:iltimos )?(?:menga )?(?:boshqa |endi )?yozmang(?: iltimos)?|obunani bekor qilish)[.!]*$/iu;
+const stop=/^(?:stop|unsubscribe|opt out|(?:please )?(?:do not|don't) (?:message|contact|text) me(?: again)?|отписаться|стоп|(?:пожалуйста )?(?:больше )?не (?:пишите|пиши|присылайте|отправляйте)(?: мне)?(?: больше)?(?: сообщения| уведомления)?(?: пожалуйста)?|(?:илтимос )?(?:дигар )?(?:ба ман )?(?:дигар )?нанависед(?: дигар)?|нависед не|(?:илтимос )?(?:менга )?(?:бошқа|бошка) ёзманг(?: илтимос)?|(?:илтимос )?ёзманг|(?:iltimos )?(?:menga )?(?:boshqa |endi )?yozmang(?: iltimos)?|obunani bekor qilish)[.!]*$/iu;
 export function isSocialOptout(text){
   if(typeof text!=="string")return false;
   return text.normalize("NFKC").split(/\r?\n/).some(line=>stop.test(line.trim().replace(/[‘’ʻʼ`]/gu,"'").replace(/[,،]+/gu," ").replace(/\s+/gu," ").trim()));
