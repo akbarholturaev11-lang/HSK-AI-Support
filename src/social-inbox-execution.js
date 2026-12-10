@@ -70,7 +70,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       }
       return verifyV2Receipt({...args,key,fetcher,recipientId:context.recipientId,conversationId,now:clock()});
     };
-    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true});
+    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true,leaseActive});
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
     return {...safe(result),...(pendingAck?{pendingAck:true}:{})};

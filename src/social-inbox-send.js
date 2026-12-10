@@ -53,7 +53,7 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}=
   }catch{return {status:"uncertain"};}
 }
 // Only server-side callbacks are accepted. No external user-supplied gates or raw provider results in output.
-export async function executeReply({event,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false}={}){
+export async function executeReply({event,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true}={}){
   if(enabled!==true||!store?.reserve||!store?.settle||typeof refresh!=="function"||typeof verifyReceipt!=="function"||typeof planFor!=="function"||
      !event||![event.accountId,event.subjectId,event.eventId].every(validId))return blocked("runtime-unverified");
   if(!publicPlatforms.has(event.platform)||!["comment","dm"].includes(event.channel)||typeof key!=="string"||!key.trim()||
@@ -73,9 +73,15 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
     if(JSON.stringify(again)!==JSON.stringify(plan))return blocked("draft-changed");
     const ids=await eventIdentity(event,action,secret);
     const threadKey=await socialThreadKey(event,secret);
+    if(!await leaseActive())return blocked("lease-expired-before-reservation");
     const attemptStartedAt=clock();
     const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey,accountId:event.accountId});
     if(r.status!=="reserved")return blocked("reservation-denied");
+    // No HTTP POST if the caller lost its claim while reserving. Keep the reservation consumed.
+    if(!await leaseActive()){
+      await store.settle({id:ids.id,attempt:r.attempt,status:"definitive-not-sent",verified:true});
+      return blocked("lease-expired-before-post");
+    }
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
     const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});
     let evidence=null;

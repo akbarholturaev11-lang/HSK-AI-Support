@@ -48,7 +48,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       // If supplied in a controlled integration, never turn a write failure into an automatic retry.
       if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
         const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock});
-        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true};
+        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":execution.reason==="policy-unverified"?"policy-pending":"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true};
       }
       await alertTask; // settle before releasing the shared lease; failures do not gate the reply.
     }
@@ -78,7 +78,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found","ack-pending","debounce-wait"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found","ack-pending","debounce-wait","policy-pending"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});
