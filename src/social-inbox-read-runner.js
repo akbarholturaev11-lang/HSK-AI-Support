@@ -19,7 +19,10 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
   const now=clock(),token=crypto.randomUUID(),db=env.DB;
   const lock=await db.prepare("INSERT INTO social_inbox_read_guard VALUES(?,?,?) ON CONFLICT(credential_group) DO UPDATE SET lease_token=excluded.lease_token,until_at=excluded.until_at WHERE social_inbox_read_guard.until_at<=? RETURNING lease_token").bind(r.group,token,now+60000,now).all();
   if(lock?.success!==true||!Array.isArray(lock.results))throw Error("read guard unavailable");
-  if(lock.results.length!==1||lock.results[0].lease_token!==token)return {status:"cooldown"};
+  if(lock.results.length!==1||lock.results[0].lease_token!==token){
+      const held=await db.prepare("SELECT until_at FROM social_inbox_read_guard WHERE credential_group=?").bind(r.group).all();
+      return {status:"cooldown",retryAt:held?.results?.[0]?.until_at};
+    }
   let result;
   try{
     const humanEnabled=env.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true";
@@ -80,12 +83,12 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found","ack-pending","debounce-wait","policy-pending"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["rate-limited","cooldown","debounce-wait","policy-pending"].includes(result.status)?"defer":["retry","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
-  const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});
+  const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"?clock()+Math.max(60000,result.retryMs??300000):undefined)});
   if(ok)await finishFeedback(env,{item,result,now:clock()});
-  if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&outcome!=="retry-read")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
+  if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&!["retry-read","defer"].includes(outcome))await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   return {status:ok?result.status:"lease-expired"};
 }
 export function fallbackRoutes(now){
