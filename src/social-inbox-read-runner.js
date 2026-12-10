@@ -35,16 +35,16 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
         const row=await db.prepare("SELECT 1 AS active FROM social_inbox_pending p JOIN social_inbox_read_guard g ON g.credential_group=? WHERE p.event_key=? AND p.lease_token=? AND p.status='leased' AND p.lease_until>? AND g.lease_token=? AND g.until_at>?").bind(r.group,item.event_key,item.lease_token,at,token,at).first();
         return row?.active===1;
       };
+      // Start operator delivery independently; it must not delay starting the customer reply.
+      const alertTask=humanEnabled&&typeof operatorTelegram==="function"?
+        notifySocialOperator(env,{route:r,context:result.context,telegram:operatorTelegram,leaseActive,clock}).catch(()=>null):Promise.resolve(null);
       // Internal trusted policy reader is intentionally absent in production until verified.
       // If supplied in a controlled integration, never turn a write failure into an automatic retry.
       if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
         const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock});
         result={...result,status:execution.status==="verified-sent"?"reply-verified":"execution-review",candidate:0,execution};
       }
-      // Alerts are independent from customer delivery; no mandatory approval queue.
-      if(humanEnabled&&typeof operatorTelegram==="function"){
-        try{await notifySocialOperator(env,{route:r,context:result.context,telegram:operatorTelegram,leaseActive,clock});}catch{}
-      }
+      await alertTask; // settle before releasing the shared lease; failures do not gate the reply.
     }
     const q=await db.prepare("INSERT INTO social_inbox_read_health VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id,channel) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,requests=excluded.requests,candidate=excluded.candidate,answered=excluded.answered,unknown_count=excluded.unknown_count WHERE social_inbox_read_health.checked_at<=excluded.checked_at").bind(r.accountId,channel,now,result.status,result.requests,result.candidate,result.answered,result.unknown).run();
     if(q?.success!==true)throw Error("read health unavailable");
