@@ -103,7 +103,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(!facts.length)return safeFallback(language,"unknown","knowledge-unavailable");
   let attempt;
   try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
-  if(!await reserveSocialAi(env.DB,{id:attempt,now,proof}))return blocked("budget-or-duplicate");
+  if(!await reserveSocialAi(env.DB,{id:attempt,now,proof}))return safeFallback(language,"temporary","budget-or-duplicate");
   const answer=await generateSocialSupportDraft(env,{lang,input:text,facts,history});
   if(!aiAnswerSafe(answer)||isObviouslyWrongLanguage(lang,answer))return safeFallback(language,"unknown","answer-unverified");
   // A draft is not delivery permission. Do not claim a private reply was sent.
