@@ -1,3 +1,4 @@
+import {exactPendingKey} from "./social-inbox-recovery.js";
 import {locatorFromWebhook,sealLocator} from "./social-inbox-locator.js";
 // Staged ingress only: no AI, no external fetch, no send, no Telegram tables.
 import {routeFor,ROUTES} from "./social-inbox-routes.js";
@@ -59,12 +60,13 @@ export async function handleSocialWebhook(req,env,group,{now=Date.now(),onAccept
   try{
     // Account-level notification only: no payload content or user-level identifier persisted.
     // The worker must fetch fresh scoped candidate/history before a future send.
-    const id=await eventKey(dedupe,group,p.id);
+    let id=await eventKey(dedupe,group,p.id);
     let r;
     const delay=env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"&&p.event==="message.received"?15000:0;
     if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"){
       const loc=locatorFromWebhook(p,route);
       if(!loc)return respond(422);
+      if(loc.kind!=="skip")id=await exactPendingKey(route,loc,dedupe);
       const row={event_key:id,account_id:route.accountId,event_type:p.event,occurred_at:at};
       const cipher=await sealLocator(loc,row,env.SOCIAL_INBOX_LOCATOR_KEY);
       r=await env.DB.prepare("INSERT OR IGNORE INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at,locator_cipher) VALUES(?,?,?,?,?,?,?)").bind(id,route.accountId,p.event,at,now,now+delay,cipher).run();

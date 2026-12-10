@@ -6,7 +6,7 @@ const scope=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
 const page=d=>Array.isArray(d?.data)&&d.data.length<=25&&typeof d.pagination?.hasMore==="boolean"&&(d.pagination.hasMore?id(d.pagination.nextCursor):d.pagination.nextCursor===null);
 const list=(d,r)=>page(d)&&d.meta?.accountsQueried===1&&d.meta.accountsFailed===0&&Array.isArray(d.meta.failedAccounts)&&!d.meta.failedAccounts.length&&(d.meta.accountsSkipped==null||(Array.isArray(d.meta.accountsSkipped)&&!d.meta.accountsSkipped.length))&&d.data.every(x=>scope(x,r));
 function commentScope(c,r,p){try{const a=c.id.split(":").map(decodeURIComponent);return c.platform===r.platform&&a.length===3&&a[0]===r.accountId&&a[1]===p&&id(a[2]);}catch{return false;}}
-export async function inspectV2({route,key,channel,now=Date.now(),fetcher=fetch}={}){
+export async function inspectV2({route,key,channel,now=Date.now(),fetcher=fetch,onCandidate}={}){
   const out={status:"disabled",coverage:"sample-only",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
   if(!route||route.blocked||!id(route.accountId)||typeof key!=="string"||!key.trim()||!["comments","dm"].includes(channel)||(channel==="dm"&&!metaPlatforms.has(route.platform)))return out;
   async function get(path,query){
@@ -45,6 +45,7 @@ export async function inspectV2({route,key,channel,now=Date.now(),fetcher=fetch}
           if(Array.isArray(x.replies)&&x.replies.some(a=>a.from?.isOwner===true)){out.answered++;continue;}
           if(x.from?.isOwner!==false||!id(x.from?.id)||!Number.isSafeInteger(x.replyCount)||!Array.isArray(x.replies)||x.replyCount!==x.replies.length||x.replies.some(a=>a.from?.isOwner!==false)||typeof x.message!=="string"||!x.message.trim()||x.parentId){out.unknown++;continue;}
           out.candidate++;
+          if(c.complete&&typeof onCandidate==="function"&&x.isHidden===false&&id(x.platformCommentId)&&decodeURIComponent(x.id.split(":")[2])===x.platformCommentId&&now-t<=72*3600000)await onCandidate({locator:{kind:"comment",subjectId:post.id,eventId:x.platformCommentId},occurredAt:t});
         }
       }
     }else{
@@ -60,6 +61,7 @@ export async function inspectV2({route,key,channel,now=Date.now(),fetcher=fetch}
         if(date(m.createdAt)>now||now-date(m.createdAt)>=24*3600000)continue;
         if(m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||typeof m.message!=="string"||!m.message.trim()){out.unknown++;continue;}
         out.candidate++;
+        if(typeof onCandidate==="function"&&id(c.participantId)&&m.senderId===c.participantId)await onCandidate({locator:{kind:"dm",subjectId:c.id,eventId:m.id},occurredAt:date(m.createdAt)});
       }
     }
     out.status=partial?"partial":"sample-ok";
