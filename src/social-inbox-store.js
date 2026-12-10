@@ -54,6 +54,18 @@ export function createInboxStore(db,{requireThreadControl=false,requireAccountCo
       }
       return {status:"reserved",attempt,warning};
     },
+    // Final fail-closed read after reservation; a pause during reservation cannot start a POST.
+    async canSend({id,attempt,threadKey,accountId}={}){
+      if(!hash(id)||typeof attempt!=="string"||(requireThreadControl&&!hash(threadKey))||(requireAccountControl&&!/^[a-f0-9]{24}$/.test(accountId??"")))return false;
+      try{
+        const r=await db.prepare(`SELECT 1 AS allowed FROM social_inbox_events e WHERE e.id=? AND e.attempt=? AND e.status='reserved'
+          AND EXISTS(SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0)
+          ${requireThreadControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)":""}
+          ${requireAccountControl?"AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)":""}`)
+          .bind(id,attempt,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[])).first();
+        return r?.allowed===1;
+      }catch{return false;}
+    },
     async settle({id,attempt,status,verified=false,receiptDigest}={}){
       if(!hash(id)||typeof attempt!=="string"||!["uncertain","verified-sent","definitive-not-sent"].includes(status))return blocked("invalid-request");
       if(status==="verified-sent"&&(verified!==true||!hash(receiptDigest)))return blocked("unverified-receipt");

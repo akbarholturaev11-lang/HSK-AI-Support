@@ -1,3 +1,4 @@
+import {socialThreadKey} from "./social-inbox-human.js";
 import {operatorProfile} from "./social-inbox-operator-profiles.js";
 // Reuse the existing private Telegram operator group via an internal transport.
 import {operatorCategory} from "./social-inbox-ai.js";
@@ -26,6 +27,7 @@ export async function notifySocialOperator(env,{route,context,telegram,leaseActi
   try{
     if(!await leaseActive())return blocked("lease");
     const {id}=await eventIdentity(event,"operator-alert",env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+    const thread=await socialThreadKey(event,env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
     if(await db.prepare("SELECT id FROM social_inbox_operator_alerts WHERE id=?").bind(id).first())return blocked("duplicate");
     const control=await db.prepare("SELECT paused FROM social_inbox_control WHERE singleton=1").bind().first();
     if(control?.paused!==0)return blocked("paused");
@@ -39,12 +41,14 @@ export async function notifySocialOperator(env,{route,context,telegram,leaseActi
     const reservation=await db.prepare(`INSERT INTO social_inbox_operator_alerts(id,category,day,created_at,status)
       SELECT ?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0)
       AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)
+      AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)
       AND (SELECT count(*) FROM social_inbox_operator_alerts WHERE day=?)<?
-      ON CONFLICT DO NOTHING`).bind(id,category,day,now,event.accountId,day,cap).run();
+      ON CONFLICT DO NOTHING`).bind(id,category,day,now,event.accountId,thread,day,cap).run();
     if(reservation?.success!==true||reservation.meta?.changes!==1)return blocked("cap-or-duplicate");
     let status="uncertain";
     try{
-      if(await leaseActive()){
+      const allowed=await db.prepare(`SELECT 1 AS allowed FROM social_inbox_operator_alerts WHERE id=? AND status=\'reserved\' AND EXISTS(SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0) AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0) AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)`).bind(id,event.accountId,thread).first();
+      if(allowed?.allowed===1&&await leaseActive()){
         const message=await telegram("sendMessage",{chat_id:chatId,text:"HSK AI Social Support\n"+labels[category]+"\n"+profile.name+" · "+profile.handle+" · "+canonical.language.toUpperCase()+"\nКанал: "+(event.channel==="dm"?"Личное сообщение":"Комментарий")+"\nПричина: "+explanations[category]+"\nВремя UTC: "+new Date(now).toISOString()+"\nСлучай: "+id.slice(0,12)+"\nОткройте аккаунт и ответьте в самой соцсети. В Telegram отвечать не нужно.",reply_markup:{inline_keyboard:[[{text:"Открыть "+profile.name+" · "+profile.handle,url:profile.url}]]},link_preview_options:{is_disabled:true}});
         if(String(message?.chat?.id)===chatId&&Number.isSafeInteger(message?.message_id)&&message.message_id>0)status="sent";
       }

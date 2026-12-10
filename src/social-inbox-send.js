@@ -78,9 +78,9 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
     const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey,accountId:event.accountId});
     if(r.status!=="reserved")return blocked("reservation-denied");
     // No HTTP POST if the caller lost its claim while reserving. Keep the reservation consumed.
-    if(!await leaseActive()){
+    if(!await leaseActive()||(typeof store.canSend==="function"&&!await store.canSend({id:ids.id,attempt:r.attempt,threadKey,accountId:event.accountId}))||!await leaseActive()){
       await store.settle({id:ids.id,attempt:r.attempt,status:"definitive-not-sent",verified:true});
-      return blocked("lease-expired-before-post");
+      return blocked("control-or-lease-before-post");
     }
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
     const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});
