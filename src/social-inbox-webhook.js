@@ -61,17 +61,18 @@ export async function handleSocialWebhook(req,env,group,{now=Date.now(),onAccept
     // The worker must fetch fresh scoped candidate/history before a future send.
     const id=await eventKey(dedupe,group,p.id);
     let r;
+    const delay=env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"&&p.event==="message.received"?15000:0;
     if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"){
       const loc=locatorFromWebhook(p,route);
       if(!loc)return respond(422);
       const row={event_key:id,account_id:route.accountId,event_type:p.event,occurred_at:at};
       const cipher=await sealLocator(loc,row,env.SOCIAL_INBOX_LOCATOR_KEY);
-      r=await env.DB.prepare("INSERT OR IGNORE INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at,locator_cipher) VALUES(?,?,?,?,?,?,?)").bind(id,route.accountId,p.event,at,now,now,cipher).run();
+      r=await env.DB.prepare("INSERT OR IGNORE INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at,locator_cipher) VALUES(?,?,?,?,?,?,?)").bind(id,route.accountId,p.event,at,now,now+delay,cipher).run();
     }else{
       r=await env.DB.prepare("INSERT OR IGNORE INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at) VALUES(?,?,?,?,?,?)").bind(id,route.accountId,p.event,at,now,now).run();
     }
     if(r?.success!==true||![0,1].includes(r.meta?.changes))return respond(503);
-    if(r.meta.changes===1&&typeof onAccepted==="function"){try{onAccepted();}catch{ /* cron recovery */ }}
+    if(r.meta.changes===1&&typeof onAccepted==="function"){try{onAccepted(delay);}catch{ /* cron recovery */ }}
     return respond(204); // acknowledged only after durable insert/dedup
   }catch{return respond(503);}
 }

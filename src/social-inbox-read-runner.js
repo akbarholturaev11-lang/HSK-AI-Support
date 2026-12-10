@@ -21,7 +21,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
   let result;
   try{
     const humanEnabled=env.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true";
-    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
+    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
     if(humanEnabled&&locator&&["dm","outgoing","comment"].includes(locator.kind)){
       const thread=await socialThreadKey({accountId:r.accountId,platform:r.platform,channel:locator.kind==="comment"?"comment":"dm",subjectId:locator.subjectId,eventId:locator.eventId},env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
       const control=createHumanControl(db);
@@ -72,7 +72,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
         locator=await openLocator(row.locator_cipher,item,env.SOCIAL_INBOX_LOCATOR_KEY);
       }
       result=await readRoute(env,r,item.event_type==="comment.received"?"comments":"dm",{clock,fetcher,locator,item,operatorTelegram,readPolicy});
-      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found","ack-pending"].includes(result.status)?"retry-read":"review";
+      outcome=["sample-ok","exact-candidate","skipped","answered","superseded","outgoing-observed","human-paused","reply-verified"].includes(result.status)?"done":["retry","rate-limited","cooldown","not-found","ack-pending","debounce-wait"].includes(result.status)?"retry-read":"review";
     }
   }catch{result={status:"retry"};outcome="retry-read";}
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome});

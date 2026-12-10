@@ -5,7 +5,7 @@ import {classify} from "./social-inbox-intent.js";
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=2048&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const time=x=>typeof x==="string"?Date.parse(x):NaN;
 const scoped=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
-export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,observeHuman=false}={}){
+export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,observeHuman=false,debounce=false}={}){
   const out={status:"review",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
   if(!route||route.blocked||!locator||typeof key!=="string"||!key.trim())return out;
   if(locator.kind==="skip"){out.status="skipped";return out;}
@@ -58,7 +58,23 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       if(sorted.slice(1).some(x=>time(x.createdAt)===time(m.createdAt))){out.unknown=1;return out;}
       if(m.id!==event.eventId){out.status=m.direction==="outgoing"?"answered":"superseded";out.answered=m.direction==="outgoing"?1:0;return out;}
       if(m.direction!=="incoming"||!recent(m.createdAt,24*3600000-15*60000)||m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||m.senderId!==c.participantId){out.unknown=1;return out;}
-      text=m.message;recipientId=c.participantId;history=safeSocialHistory(rows,{participantId:recipientId,excludeId:m.id,now});
+      recipientId=c.participantId;
+      if(debounce){
+        // Wait for a quiet interval and merge only the consecutive current inbound burst.
+        const latest=time(m.createdAt);
+        if(now-latest<15000){out.status="debounce-wait";return out;}
+        const burst=[];let prior=latest;
+        for(const x of sorted){
+          const at=time(x.createdAt);
+          if(x.direction!=="incoming"||prior-at>20000||latest-at>60000)break;
+          if(x.senderId!==recipientId||x.isDeleted||x.contentNotRetained||x.noRenderableContent||x.attachments?.length||typeof x.message!=="string"||!x.message.trim()||burst.length>=5||burst.some(y=>time(y.createdAt)===at)){out.unknown=1;return out;}
+          burst.push(x);prior=at;
+        }
+        text=burst.reverse().map(x=>x.message.trim()).join("\n");
+        if(!burst.length||text.length>600){out.unknown=1;return out;}
+        const ids=new Set(burst.map(x=>x.id));
+        history=safeSocialHistory(rows.filter(x=>!ids.has(x.id)),{participantId:recipientId,now});
+      }else{text=m.message;history=safeSocialHistory(rows,{participantId:recipientId,excludeId:m.id,now});}
     }
     if(typeof text!=="string"||!text.trim()){out.unknown=1;return out;}
     // Candidate only in memory; runtime persists counts, not this content.

@@ -51,7 +51,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     // Re-read the exact source before each action. Never call the AI again to compare plans.
     const refresh=async(e,{action,previous}={})=>{
       if(!sameEvent(e,event)||!await leaseActive())return null;
-      const fresh=await readExact({route,locator,key,now:clock(),fetcher,observeHuman:true});
+      const fresh=await readExact({route,locator,key,now:clock(),fetcher,observeHuman:true,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"});
       if(fresh.status!=="exact-candidate"||!sameEvent(fresh.context.event,event)||fresh.context.recipientId!==context.recipientId||
          fresh.context.text!==context.text||JSON.stringify(fresh.context.history)!==JSON.stringify(context.history)||await paused(fresh))return null;
       const policy=await readPolicy(fresh.context,{stage:"send",action,previous});
