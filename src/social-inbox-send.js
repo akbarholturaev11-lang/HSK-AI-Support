@@ -74,7 +74,7 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
     const ids=await eventIdentity(event,action,secret);
     const threadKey=await socialThreadKey(event,secret);
     const attemptStartedAt=clock();
-    const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey});
+    const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey,accountId:event.accountId});
     if(r.status!=="reserved")return blocked("reservation-denied");
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
     const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});

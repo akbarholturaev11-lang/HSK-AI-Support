@@ -29,6 +29,8 @@ export async function notifySocialOperator(env,{route,context,telegram,leaseActi
     if(await db.prepare("SELECT id FROM social_inbox_operator_alerts WHERE id=?").bind(id).first())return blocked("duplicate");
     const control=await db.prepare("SELECT paused FROM social_inbox_control WHERE singleton=1").bind().first();
     if(control?.paused!==0)return blocked("paused");
+    const account=await db.prepare("SELECT paused FROM social_inbox_account_control WHERE account_id=?").bind(event.accountId).first();
+    if(account?.paused!==0)return blocked("account-paused");
     // Check configured destination against Telegram itself. No arbitrary chat from webhook input.
     const chat=await telegram("getChat",{chat_id:chatId});
     if(String(chat?.id)!==chatId||!["group","supergroup"].includes(chat?.type)||chat.username||chat.active_usernames?.length)return blocked("destination-unverified");
@@ -36,8 +38,9 @@ export async function notifySocialOperator(env,{route,context,telegram,leaseActi
     const now=clock(),day=new Date(now).toISOString().slice(0,10);
     const reservation=await db.prepare(`INSERT INTO social_inbox_operator_alerts(id,category,day,created_at,status)
       SELECT ?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM social_inbox_control WHERE singleton=1 AND paused=0)
+      AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)
       AND (SELECT count(*) FROM social_inbox_operator_alerts WHERE day=?)<?
-      ON CONFLICT DO NOTHING`).bind(id,category,day,now,day,cap).run();
+      ON CONFLICT DO NOTHING`).bind(id,category,day,now,event.accountId,day,cap).run();
     if(reservation?.success!==true||reservation.meta?.changes!==1)return blocked("cap-or-duplicate");
     let status="uncertain";
     try{

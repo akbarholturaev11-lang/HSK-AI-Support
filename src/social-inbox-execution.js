@@ -29,6 +29,8 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
      typeof context.recipientId!=="string"||!context.recipientId.trim())return block("context-scope");
   try{
     if(!await leaseActive())return block("lease-expired");
+    const account=await env.DB.prepare("SELECT paused FROM social_inbox_account_control WHERE account_id=?").bind(event.accountId).first();
+    if(account?.paused!==0)return block("account-paused");
     const thread=await socialThreadKey(event,secret),control=createHumanControl(env.DB);
     const paused=async observation=>Number.isSafeInteger(observation?.humanAt)?(await control.observeHuman(thread,observation.humanAt)).paused:(await control.state(thread)).paused;
     if(await paused(initial))return block("human-paused");
@@ -60,7 +62,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       }
       return verifyV2Receipt({...args,key,fetcher,recipientId:context.recipientId,conversationId,now:clock()});
     };
-    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true});
+    const result=await executeReply({event,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher,clock,enabled:true});
     return safe(result);
   }catch{return block("execution-unavailable");}
 }
