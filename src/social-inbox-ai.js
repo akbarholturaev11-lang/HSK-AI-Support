@@ -1,3 +1,4 @@
+import {openRouterReady,reserveOpenRouterFree,callOpenRouterFree} from "./social-inbox-openrouter.js";
 import {requiresHumanVerification} from "./logic.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {sanitizeConversationText,CONTEXT_MESSAGES} from "./conversation.js";
@@ -73,7 +74,7 @@ export async function draftSocialReply(env,options={}){
   }
   return draft;
 }
-async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false}={}){
+async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false,fetcher=fetch}={}){
   const event=context?.event,text=context?.text;
   if(!event||!["comment","dm"].includes(event.channel)||!["ru","tg","uz"].includes(event.language)||typeof text!=="string"||!text.trim()||text.length>600)return blocked("invalid-or-untrusted");
   if(env?.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true"){
@@ -90,7 +91,8 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
     return {status:"template",language,plan};
   }
-  if(env?.SOCIAL_INBOX_AI_DRAFT_ENABLED!=="true"||!env.AI?.run||!env.KB?.get||!validateFreeProof(proof,now))return safeFallback(language,"temporary","free-budget-unverified");
+  const primaryReady=!!env?.AI?.run&&validateFreeProof(proof,now),backupReady=openRouterReady(env);
+  if(env?.SOCIAL_INBOX_AI_DRAFT_ENABLED!=="true"||!env.KB?.get||(!primaryReady&&!backupReady))return safeFallback(language,"temporary","free-budget-unverified");
   // Only known approved product topics; unknown educational questions need verified educational KB first.
   // History is ephemeral and supplied by the exact authenticated DM reader; never mix accounts.
   const history=event.channel==="dm"&&Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
@@ -103,8 +105,16 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(!facts.length)return safeFallback(language,"unknown","knowledge-unavailable");
   let attempt;
   try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
-  if(!await reserveSocialAi(env.DB,{id:attempt,now,proof}))return blocked("budget-or-duplicate");
-  const answer=await generateSocialSupportDraft(env,{lang,input:text,facts,history});
+  const usePrimary=primaryReady&&await reserveSocialAi(env.DB,{id:attempt,now,proof});
+  if(!usePrimary&&!backupReady)return blocked("budget-or-duplicate");
+  // For the external provider, do not export DM history, recipient IDs, or obvious personal data.
+  const backupInput=sanitizeConversationText(text);
+  const externalPrivate=/(?:\d{5,}|(?:\+?\d[\s().-]*){7,}|мой номер|мой адрес|my phone|my address|рақами ман|манзили ман|telefon raqam|телефон рақам|manzilim|манзилим)/iu;
+  const freeBackup=backupReady&&typeof backupInput==="string"&&backupInput.trim()&&!externalPrivate.test(text)&&!sensitive.test(text)?async(system,primaryFailed)=>{
+    if(!await reserveOpenRouterFree(env.DB,{id:attempt,now,primaryFailed}))return null;
+    return callOpenRouterFree(env,{system,input:backupInput,fetcher});
+  }:undefined;
+  const answer=await generateSocialSupportDraft(env,{lang,input:text,facts,history,usePrimary,freeBackup});
   if(!aiAnswerSafe(answer)||isObviouslyWrongLanguage(lang,answer))return safeFallback(language,"unknown","answer-unverified");
   // A draft is not delivery permission. Do not claim a private reply was sent.
   return {status:"ai-draft",language,answer};
