@@ -65,6 +65,8 @@ export async function notifySocialUsageWarning(env,{telegram,clock=Date.now}={})
   if(env?.SOCIAL_INBOX_OPERATOR_ENABLED!=="true"||typeof telegram!=="function"||!validChat(String(env.ADMIN_CHAT_ID??"")))return blocked("disabled");
   const chatId=String(env.ADMIN_CHAT_ID),now=clock(),month=new Date(now).toISOString().slice(0,7),db=env.DB;
   try{
+    const due=await db.prepare("SELECT 1 AS due FROM social_inbox_usage_evidence u LEFT JOIN social_inbox_monthly m ON m.month=u.month WHERE u.singleton=1 AND u.month=? AND u.complete=1 AND u.checked_at BETWEEN ? AND ? AND length(u.evidence_ref)>0 AND u.sent+COALESCE(m.reservations,0)>=8000 AND m.warning_state IS NULL").bind(month,now-300000,now).first();
+    if(due?.due!==1)return blocked("duplicate-or-unavailable");
     const chat=await telegram("getChat",{chat_id:chatId});
     if(String(chat?.id)!==chatId||!["group","supergroup"].includes(chat?.type)||chat.username||chat.active_usernames?.length)return blocked("destination-unverified");
     const r=await db.prepare(`INSERT INTO social_inbox_monthly(month,reservations,warning_state)
