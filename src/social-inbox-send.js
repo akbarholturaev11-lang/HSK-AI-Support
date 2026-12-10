@@ -53,7 +53,7 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}=
   }catch{return {status:"uncertain"};}
 }
 // Only server-side callbacks are accepted. No external user-supplied gates or raw provider results in output.
-export async function executeReply({event,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true}={}){
+export async function executeReply({event,recipientKey,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true}={}){
   if(enabled!==true||!store?.reserve||!store?.settle||typeof refresh!=="function"||typeof verifyReceipt!=="function"||typeof planFor!=="function"||
      !event||![event.accountId,event.subjectId,event.eventId].every(validId))return blocked("runtime-unverified");
   if(!publicPlatforms.has(event.platform)||!["comment","dm"].includes(event.channel)||typeof key!=="string"||!key.trim()||
@@ -75,10 +75,10 @@ export async function executeReply({event,store,secret,key,refresh,verifyReceipt
     const threadKey=await socialThreadKey(event,secret);
     if(!await leaseActive())return blocked("lease-expired-before-reservation");
     const attemptStartedAt=clock();
-    const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey,accountId:event.accountId});
+    const r=await store.reserve({...ids,action,now:attemptStartedAt,usage:fresh.usage,gates:fresh.gates,receiptType,threadKey,accountId:event.accountId,recipientKey});
     if(r.status!=="reserved")return blocked("reservation-denied");
     // No HTTP POST if the caller lost its claim while reserving. Keep the reservation consumed.
-    if(!await leaseActive()||(typeof store.canSend==="function"&&!await store.canSend({id:ids.id,attempt:r.attempt,threadKey,accountId:event.accountId}))||!await leaseActive()){
+    if(!await leaseActive()||(typeof store.canSend==="function"&&!await store.canSend({id:ids.id,attempt:r.attempt,threadKey,accountId:event.accountId,recipientKey}))||!await leaseActive()){
       await store.settle({id:ids.id,attempt:r.attempt,status:"definitive-not-sent",verified:true});
       return blocked("control-or-lease-before-post");
     }
