@@ -1,0 +1,64 @@
+// Exact event -> fresh V2 resource -> in-memory candidate. GET only.
+import {matchesCommentId} from "./social-inbox-send.js";
+import {classify} from "./social-inbox-intent.js";
+const valid=x=>typeof x==="string"&&x.length>0&&x.length<=2048&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
+const time=x=>typeof x==="string"?Date.parse(x):NaN;
+const scoped=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
+export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch}={}){
+  const out={status:"review",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
+  if(!route||route.blocked||!locator||typeof key!=="string"||!key.trim())return out;
+  if(locator.kind==="skip"){out.status="skipped";return out;}
+  if(![locator.subjectId,locator.eventId].every(valid))return out;
+  if(!["comment","dm","outgoing"].includes(locator.kind))return out;
+  if(locator.kind==="outgoing"){out.status="outgoing-observed";return out;} // never answer an outgoing webhook
+  if(locator.kind==="dm"&&!["instagram","facebook"].includes(route.platform))return out;
+  async function get(path,q={}){
+    if(++out.requests>4)throw {status:"partial"};
+    const u=new URL("https://api.zernio.com/v2"+path);
+    for(const [k,v] of Object.entries(q))u.searchParams.set(k,String(v));
+    const r=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});
+    if(r.status===429){const h=r.headers?.get?.("Retry-After"),n=h&&(/^\d+$/.test(h)?Number(h)*1000:Date.parse(h)-now);throw {status:"rate-limited",retryMs:Number.isFinite(n)?Math.max(300000,Math.min(n,86400000)):300000};}
+    if(!r.ok)throw {status:[401,402,403,404].includes(r.status)?"permission":"retry"};
+    return r.json();
+  }
+  async function collect(path,q,check){
+    const seen=new Set(),rows=new Map();let cursor;
+    for(let i=0;i<2;i++){
+      const d=await get(path,{...q,limit:25,...(cursor?{cursor}:{})});
+      if(!Array.isArray(d?.data)||d.data.length>25||typeof d.pagination?.hasMore!=="boolean"||!check(d))throw {status:"schema"};
+      for(const x of d.data){if(!valid(x.id)||rows.has(x.id))throw {status:"schema"};rows.set(x.id,x);}
+      if(!d.pagination.hasMore){if(d.pagination.nextCursor!==null)throw {status:"schema"};return [...rows.values()];}
+      cursor=d.pagination.nextCursor;
+      if(!valid(cursor)||seen.has(cursor))throw {status:"schema"};seen.add(cursor);
+    }
+    throw {status:"partial"};
+  }
+  const event={accountId:route.accountId,platform:route.platform,language:route.language,subjectId:locator.subjectId,eventId:locator.eventId,channel:locator.kind==="comment"?"comment":"dm"};
+  const recent=(v,max)=>Number.isFinite(time(v))&&time(v)<=now&&now-time(v)<max;
+  try{
+    let text,recipientId;
+    if(event.channel==="comment"){
+      const rows=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform));
+      const hit=rows.filter(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
+      if(hit.length!==1){out.status="not-found";return out;}
+      const c=hit[0];
+      if(c.from?.isOwner===true||c.isHidden===true||c.parentId||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
+      if(Array.isArray(c.replies)&&c.replies.some(x=>x.from?.isOwner===true)){out.status="answered";out.answered=1;return out;}
+      if(c.from?.isOwner!==false||!valid(c.from?.id)||c.canReply!==true||c.isHidden!==false||!Number.isSafeInteger(c.replyCount)||!Array.isArray(c.replies)||c.replyCount!==c.replies.length||c.replies.some(x=>x.from?.isOwner!==false)){out.unknown=1;return out;}
+      event.providerCommentId=c.id;recipientId=c.from.id;text=c.message;
+    }else{
+      const c=await get("/conversations/"+encodeURIComponent(event.subjectId));
+      if(!scoped(c,route)||c.id!==event.subjectId||c.status!=="active"||!valid(c.participantId))throw {status:"schema"};
+      const rows=await collect("/conversations/"+encodeURIComponent(event.subjectId)+"/messages",{sort:"sent-desc"},d=>d.sortApplied==="sent-desc"&&d.data.every(x=>scoped(x,route)&&x.conversationId===event.subjectId&&["incoming","outgoing"].includes(x.direction)&&Number.isFinite(time(x.createdAt))));
+      const sorted=rows.sort((a,b)=>time(b.createdAt)-time(a.createdAt)),m=sorted[0];
+      if(!m||!rows.some(x=>x.id===event.eventId)){out.status="not-found";return out;}
+      if(sorted.slice(1).some(x=>time(x.createdAt)===time(m.createdAt))){out.unknown=1;return out;}
+      if(m.id!==event.eventId){out.status=m.direction==="outgoing"?"answered":"superseded";out.answered=m.direction==="outgoing"?1:0;return out;}
+      if(m.direction!=="incoming"||!recent(m.createdAt,24*3600000-15*60000)||m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||m.senderId!==c.participantId){out.unknown=1;return out;}
+      text=m.message;recipientId=c.participantId;
+    }
+    if(typeof text!=="string"||!text.trim()){out.unknown=1;return out;}
+    // Candidate only in memory; runtime persists counts, not this content.
+    return {...out,status:"exact-candidate",candidate:1,intent:classify(text,route.language),context:{event,text,recipientId}};
+  }catch(e){out.status=["partial","schema","permission","rate-limited","retry"].includes(e?.status)?e.status:"retry";out.retryMs=e?.retryMs??0;return out;}
+}
