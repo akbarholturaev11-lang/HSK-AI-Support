@@ -2,6 +2,7 @@ import {safeSocialHistory,latestHumanAt} from "./social-inbox-human.js";
 // Exact event -> fresh V2 resource -> in-memory candidate. GET only.
 import {matchesCommentId} from "./social-inbox-send.js";
 import {classify} from "./social-inbox-intent.js";
+import {isSocialOptout} from "./social-inbox-policy.js";
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=2048&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const time=x=>typeof x==="string"?Date.parse(x):NaN;
 const scoped=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
@@ -58,6 +59,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       const hit=rows.filter(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
       if(hit.length!==1){out.status="not-found";return out;}
       const c=hit[0];
+      if(c.from?.isOwner===false&&valid(c.from.id)&&c.isHidden===false&&recent(c.createdTime,72*3600000)&&isSocialOptout(c.message))return {...out,status:"opted-out",optoutRecipient:c.from.id};
       if(c.from?.isOwner===true||c.isHidden===true||c.parentId||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
       if(Array.isArray(c.replies)&&c.replies.some(x=>x.from?.isOwner===true)){out.status="answered";out.answered=1;return out;}
       if(c.from?.isOwner!==false||!valid(c.from?.id)||c.canReply!==true||c.isHidden!==false||!Number.isSafeInteger(c.replyCount)||!Array.isArray(c.replies)||c.replyCount!==c.replies.length||c.replies.some(x=>x.from?.isOwner!==false)){out.unknown=1;return out;}
@@ -67,6 +69,8 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       if(!scoped(c,route)||c.id!==event.subjectId||c.status!=="active"||!valid(c.participantId))throw {status:"schema"};
       const rows=await collect("/conversations/"+encodeURIComponent(event.subjectId)+"/messages",{sort:"sent-desc"},d=>d.sortApplied==="sent-desc"&&d.data.every(x=>scoped(x,route)&&x.conversationId===event.subjectId&&["incoming","outgoing"].includes(x.direction)&&Number.isFinite(time(x.createdAt))),{windowStart:now-(observeHuman?72*3600000:3600000)});
       const sorted=rows.sort((a,b)=>time(b.createdAt)-time(a.createdAt)),m=sorted[0];
+      // Check authenticated inbound history before any newer message becomes a send candidate.
+      if(rows.some(x=>x.direction==="incoming"&&x.senderId===c.participantId&&!x.isDeleted&&!x.contentNotRetained&&!x.noRenderableContent&&recent(x.createdAt,72*3600000)&&isSocialOptout(x.message)))return {...out,status:"opted-out",optoutRecipient:c.participantId};
       if(observeHuman){const humanAt=latestHumanAt(rows,now);if(humanAt!==null)out.humanAt=humanAt;}
       if(locator.kind==="outgoing"){const sent=rows.find(x=>x.id===event.eventId);out.status=sent?.direction==="outgoing"?"outgoing-observed":"not-found";return out;}
       if(!m||!rows.some(x=>x.id===event.eventId)){out.status="not-found";return out;}
