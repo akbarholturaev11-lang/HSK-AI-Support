@@ -37,10 +37,10 @@ export async function observeFeedback(env,{route,locator,item,result,now}={}){
  }catch{return false;}
 }
 export async function finishFeedback(env,{item,result,now}={}){
- if(env?.SOCIAL_INBOX_FEEDBACK_ENABLED!=="true"||!hash(item?.event_key)||!Number.isSafeInteger(now))return false;
+ if(env?.SOCIAL_INBOX_FEEDBACK_ENABLED!=="true"||!hash(item?.event_key)||typeof item.lease_token!=="string"||!Number.isSafeInteger(now))return false;
  try{
   const r=await env.DB.prepare(`UPDATE social_inbox_feedback SET outcome=?,observed_at=? WHERE event_key=? AND observed_at<=?
-   AND EXISTS(SELECT 1 FROM social_inbox_pending p WHERE p.event_key=social_inbox_feedback.event_key AND p.status!='leased')`).bind(status(result?.status),now,item.event_key,now).run();
+   AND EXISTS(SELECT 1 FROM social_inbox_pending p WHERE p.event_key=social_inbox_feedback.event_key AND p.status='leased' AND p.lease_token=? AND p.lease_until>?)`).bind(status(result?.status),now,item.event_key,now,item.lease_token,now).run();
   return r?.success===true&&r.meta?.changes===1;
  }catch{return false;}
 }
