@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {inspectV2} from "../src/social-inbox-v2-read.js";
-import {processPendingRead,runSocialReadCron,fallbackRoutes} from "../src/social-inbox-read-runner.js";
+import {processPendingRead,drainPendingReads,runSocialReadCron,fallbackRoutes} from "../src/social-inbox-read-runner.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString();
 const scope={accountId:route.accountId,platform:route.platform},meta={accountsQueried:1,accountsFailed:0,failedAccounts:[]};
@@ -23,3 +23,23 @@ test("persistent credential group cooldown",async()=>{const f=fixture();f.enqueu
 test("fallback slots cover 12 unblocked routes without group overlap",async()=>{const all=[];for(let i=0;i<3;i++){const r=fallbackRoutes(i*300000);assert.ok(r.length<=4);assert.equal(new Set(r.map(x=>x.group)).size,r.length);all.push(...r.map(x=>x.accountId));}assert.equal(new Set(all).size,12);assert.equal((await runSocialReadCron({})).status,"disabled");});
 
 test("429 and same-group queue wait for full Retry-After without using attempts",async()=>{const f=fixture();f.enqueue("a");f.enqueue("b");let t=now,calls=0;const fetcher=async()=>{calls++;return {ok:false,status:429,headers:new Headers({"Retry-After":"600"})};};await processPendingRead(f.env,{clock:()=>t,fetcher});await processPendingRead(f.env,{clock:()=>t,fetcher});t+=599999;assert.equal((await processPendingRead(f.env,{clock:()=>t,fetcher})).status,"empty");assert.equal(calls,1);for(const x of f.db.prepare("SELECT attempts,available_at FROM social_inbox_pending").all()){assert.equal(x.attempts,0);assert.equal(x.available_at,now+600000);}});
+
+test("bounded fallback drains other credential groups behind a large blocked backlog",async()=>{
+ const f=fixture(),other=ROUTES.find(r=>r.group==="tg-primary"&&r.platform==="instagram");
+ f.env.SOCIAL_INBOX_V2_READ_ACCOUNT_IDS+=","+other.accountId;f.env.ZERNIO_TG_API_KEY="fake-tg";
+ f.db.prepare("INSERT INTO social_inbox_read_guard VALUES(?,?,?)").run(route.group,"held",now+600000);
+ for(let i=0;i<20;i++)f.db.prepare("INSERT INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at) VALUES(?,?,?,?,?,?)").run(i.toString(16).padStart(64,"0"),route.accountId,"comment.received",now,now,now);
+ f.db.prepare("INSERT INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at) VALUES(?,?,?,?,?,?)").run("f".repeat(64),other.accountId,"comment.received",now,now+1,now);
+ let calls=0;
+ const fetcher=async u=>{calls++;assert.equal(u.searchParams.get("accountId"),other.accountId);return response(page([],{meta}));};
+ assert.equal((await drainPendingReads(f.env,{clock:()=>now,fetcher})).processed,1);
+ assert.equal(calls,1);assert.equal(f.db.prepare("SELECT COUNT(*) n FROM social_inbox_pending WHERE status='done'").get().n,1);
+ assert.equal(f.db.prepare("SELECT SUM(attempts) n FROM social_inbox_pending WHERE account_id=?").get(route.accountId).n,0);
+});
+test("fallback drain has fixed work cap and honors start-time deadline",async()=>{
+ const f=fixture();f.env.SOCIAL_INBOX_V2_READ_ACCOUNT_IDS="";
+ for(let i=0;i<20;i++)f.db.prepare("INSERT INTO social_inbox_pending(event_key,account_id,event_type,occurred_at,received_at,available_at) VALUES(?,?,?,?,?,?)").run(i.toString(16).padStart(64,"0"),route.accountId,"comment.received",now,now,now);
+ assert.equal((await drainPendingReads(f.env,{clock:()=>now})).processed,12);
+ assert.equal((await drainPendingReads(f.env,{clock:()=>now+15000,start:now})).processed,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM social_inbox_pending WHERE status='pending'").get().n,8);
+});
