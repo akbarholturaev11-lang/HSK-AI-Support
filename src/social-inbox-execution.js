@@ -1,3 +1,4 @@
+import {resolvePrivateConversation} from "./social-inbox-conversation-resolver.js";
 // Single staged composition of exact GET -> Support draft -> D1 reserve -> V2 send -> independent receipt.
 // This module has no public route, no env-based attestation shortcut and no live policy reader.
 // Only a trusted server integration may supply the proof reader and active lease check.
@@ -57,8 +58,10 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       let conversationId;
       if(args.action==="comment-private"){
         const receiptPolicy=await readPolicy(context,{stage:"receipt",action:args.action,receiptId:args.receiptId});
-        if(!proofValid(receiptPolicy,context,clock())||receiptPolicy.conversationVerified!==true)return null;
-        conversationId=receiptPolicy.conversationId;
+        if(!proofValid(receiptPolicy,context,clock())||!await leaseActive())return null;
+        conversationId=receiptPolicy.conversationVerified===true?receiptPolicy.conversationId:
+          await resolvePrivateConversation({event,recipientId:context.recipientId,key,fetcher});
+        if(!conversationId||!await leaseActive())return null;
       }
       return verifyV2Receipt({...args,key,fetcher,recipientId:context.recipientId,conversationId,now:clock()});
     };

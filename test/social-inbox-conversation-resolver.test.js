@@ -1,0 +1,12 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {resolvePrivateConversation} from "../src/social-inbox-conversation-resolver.js";
+const event={accountId:"account",platform:"instagram",channel:"comment"},recipientId="person";
+const row={id:"conv",accountId:"account",platform:"instagram",status:"active",participantId:recipientId};
+const page=(data,extra={})=>({data,pagination:{hasMore:false,nextCursor:null},meta:{accountsQueried:1,accountsFailed:0,failedAccounts:[]},...extra});
+const response=d=>({ok:true,status:200,json:async()=>d});
+const resolve=(fetcher,patch={})=>resolvePrivateConversation({event,recipientId,key:"fake",fetcher,...patch});
+test("exact native recipient only, scope and GET path",async()=>{assert.equal(await resolve(async(u,o)=>{assert.equal(o.method,"GET");assert.equal(u.origin,"https://api.zernio.com");assert.equal(u.pathname,"/v2/conversations");assert.equal(u.searchParams.get("accountId"),"account");assert.equal(u.searchParams.get("platform"),"instagram");return response(page([row,{...row,id:"other",participantId:"other"}]));}),"conv");});
+test("cross-account, ambiguous recipient, archived, missing participant, failed scope and repeated IDs never resolve",async()=>{for(const data of [[{...row,accountId:"foreign"}],[row,{...row,id:"other"}],[{...row,status:"archived"}],[{...row,participantId:undefined,participantUsername:"person"}],[row,row]])assert.equal(await resolve(async()=>response(page(data))),null);assert.equal(await resolve(async()=>response(page([row],{meta:{accountsQueried:1,accountsFailed:1,failedAccounts:[{}]}}))),null);});
+test("opaque cursor and full bounded coverage required",async()=>{let calls=0;assert.equal(await resolve(async u=>{calls++;if(calls===1)return response(page([],{pagination:{hasMore:true,nextCursor:"opaque"}}));assert.equal(u.searchParams.get("cursor"),"opaque");return response(page([row]));}),"conv");assert.equal(await resolve(async()=>response(page([row],{pagination:{hasMore:true,nextCursor:"same"}}))),null);});
+test("permission, rate limit, unsupported platform never resolve",async()=>{for(const status of [403,429,500])assert.equal(await resolve(async()=>({ok:false,status})),null);assert.equal(await resolve(async()=>{throw Error("unexpected")},{event:{...event,platform:"tiktok"}}),null);});

@@ -42,16 +42,16 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       // If supplied in a controlled integration, never turn a write failure into an automatic retry.
       if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
         const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock});
-        result={...result,status:execution.status==="verified-sent"?"reply-verified":"execution-review",candidate:0,execution};
+        result={...result,status:execution.status==="verified-sent"?"reply-verified":"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true};
       }
       await alertTask; // settle before releasing the shared lease; failures do not gate the reply.
     }
     const q=await db.prepare("INSERT INTO social_inbox_read_health VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id,channel) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,requests=excluded.requests,candidate=excluded.candidate,answered=excluded.answered,unknown_count=excluded.unknown_count WHERE social_inbox_read_health.checked_at<=excluded.checked_at").bind(r.accountId,channel,now,result.status,result.requests,result.candidate,result.answered,result.unknown).run();
     if(q?.success!==true)throw Error("read health unavailable");
     // Never return exact context outside this read runner or persist it in health.
-    const {context,intent,humanAt,execution,...safe}=result;return safe;
+    const {context,intent,humanAt,execution,writeRateLimited,...safe}=result;return safe;
   }finally{
-    const delay=result?.status==="rate-limited"?result.retryMs:result?.status==="permission"?300000:60000;
+    const delay=result?.writeRateLimited?300000:result?.status==="rate-limited"?result.retryMs:result?.status==="permission"?300000:60000;
     const q=await db.prepare("UPDATE social_inbox_read_guard SET until_at=? WHERE credential_group=? AND lease_token=?").bind(clock()+delay,r.group,token).run();
     if(q?.success!==true)throw Error("read guard unavailable");
   }
