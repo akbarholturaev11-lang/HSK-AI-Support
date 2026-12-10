@@ -51,7 +51,7 @@ test("superseded STOP on exact scoped Meta conversation persists opaque recipien
  assert.equal(saved.length,1);assert.equal(saved[0].recipient_key,await recipientPolicyKey(event,"person",secret));assert.ok(!JSON.stringify(saved).includes("person"));
 });
 test("8k warning is delivered at most once to verified private operator group",async()=>{
- const f=fixture();f.db.prepare("INSERT INTO social_inbox_monthly(month,reservations) VALUES(?,?)").run(month,8000);let sends=0;
+ const f=fixture();f.db.prepare("INSERT INTO social_inbox_monthly(month,reservations) VALUES(?,?)").run(month,8000);f.db.prepare("INSERT INTO social_inbox_usage_evidence VALUES(1,?,?,?,?,?)").run(month,0,now,1,"test meter");let sends=0;
  const telegram=async(method,args)=>method==="getChat"?{id:args.chat_id,type:"supergroup"}:(sends++,{chat:{id:args.chat_id},message_id:1});
  const args={telegram,clock:()=>now};
  assert.equal((await notifySocialUsageWarning(f.env,args)).status,"sent");
