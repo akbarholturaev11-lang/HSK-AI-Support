@@ -1,7 +1,8 @@
 import {observeFeedback,finishFeedback} from "./social-inbox-feedback.js";
 import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
-import {notifySocialOperator} from "./social-inbox-operator.js";
-import {persistSocialOptout} from "./social-inbox-policy.js";
+import {notifySocialOperator,notifySocialUsageWarning} from "./social-inbox-operator.js";
+import {createDraftCache} from "./social-inbox-draft-cache.js";
+import {persistSocialOptout,recipientPolicyKey} from "./social-inbox-policy.js";
 import {executeExactCandidate} from "./social-inbox-execution.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
@@ -37,6 +38,10 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       await persistSocialOptout(env,r,result.optoutRecipient);
       result={...result,status:"opted-out",candidate:0,context:undefined};
     }
+    if(result.status==="exact-candidate"&&env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"){
+      const key=await recipientPolicyKey(result.context.event,result.context.recipientId,env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
+      if(await db.prepare("SELECT recipient_key FROM social_inbox_optout WHERE recipient_key=?").bind(key).first())result={...result,status:"opted-out",candidate:0,context:undefined};
+    }
     if(item&&locator)await observeFeedback(env,{route:r,locator,item,result,now:clock()});
     if(humanEnabled&&locator&&["dm","outgoing","comment"].includes(locator.kind)){
       const thread=await socialThreadKey({accountId:r.accountId,platform:r.platform,channel:locator.kind==="comment"?"comment":"dm",subjectId:locator.subjectId,eventId:locator.eventId},env.SOCIAL_INBOX_EVENT_HMAC_SECRET);
@@ -57,8 +62,10 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       // Internal trusted policy reader is intentionally absent in production until verified.
       // If supplied in a controlled integration, never turn a write failure into an automatic retry.
       if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
-        const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock});
-        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":execution.reason==="policy-unverified"?"policy-pending":"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true};
+        const draftCache=createDraftCache(env,item,{clock,leaseActive});
+        const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock,draftCache});
+        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":execution.reason==="policy-unverified"?"policy-pending":execution.retryRead?(execution.retryMs>0?"rate-limited":"retry"):"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true,retryMs:execution.retryMs??result.retryMs};
+        if(execution.warning===true&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
       }
       await alertTask; // settle before releasing the shared lease; failures do not gate the reply.
     }
@@ -94,6 +101,7 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
   const ok=await p.finish({eventKey:item.event_key,token:item.lease_token,now:clock(),outcome,retryAt:result.retryAt??(result.status==="rate-limited"?clock()+Math.max(60000,result.retryMs??300000):undefined)});
   if(ok)await finishFeedback(env,{item,result,now:clock()});
   if(ok&&env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&!["retry-read","defer"].includes(outcome))await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
+  if(ok&&env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL WHERE event_key=? AND status IN ('done','review')").bind(item.event_key).run();
   return {status:ok?result.status:"lease-expired"};
 }
 export function fallbackRoutes(now){
@@ -109,7 +117,10 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
   if(!enabled(env))return {status:"disabled"};
   const start=clock();
   await createPendingStore(env.DB).sweep(start);
-  if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true")await env.DB.prepare("DELETE FROM social_inbox_ack_recovery WHERE scope IN (SELECT scope FROM social_inbox_ack_recovery WHERE created_at<? LIMIT 100)").bind(start-72*3600000).run();
+  if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"){
+    await env.DB.prepare("DELETE FROM social_inbox_ack_recovery WHERE scope IN (SELECT scope FROM social_inbox_ack_recovery WHERE created_at<? LIMIT 100)").bind(start-72*3600000).run();
+    await env.DB.prepare("UPDATE social_inbox_pending SET draft_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE draft_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
+  }
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
   await processPendingRead(env,{clock,fetcher,operatorTelegram,readPolicy});
   // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).
