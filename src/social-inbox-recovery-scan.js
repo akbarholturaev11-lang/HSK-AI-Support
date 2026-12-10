@@ -1,5 +1,6 @@
 // Bounded rotating recovery scan; no AI or provider writes. Cursor state contains no message text.
 import {enqueueRecovered,exactPendingKey} from "./social-inbox-recovery.js";
+import {isSocialOptout,persistSocialOptout} from "./social-inbox-policy.js";
 const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=1024&&!/[\x00-\x1f]/.test(x)&&x!=="."&&x!=="..";
 const stamp=x=>typeof x==="string"?Date.parse(x):NaN;
@@ -19,7 +20,7 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
  const out={status:"disabled",coverage:"rotating-page",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
  if(env?.SOCIAL_INBOX_RECOVERY_ENABLED!=="true"||env.SOCIAL_INBOX_EXACT_READ_ENABLED!=="true"||env.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||!route||route.blocked||!valid(key)||!valid(leaseToken)||typeof leaseActive!=="function"||!["comments","dm"].includes(channel)||(channel==="dm"&&!["instagram","facebook"].includes(route.platform)))return out;
  const db=env.DB;
- async function get(path,q){if(out.requests>=3)throw {status:"partial"};if(!await leaseActive())throw {status:"retry"};const u=new URL("https://api.zernio.com/v2"+path);for(const [k,v] of Object.entries(q))u.searchParams.set(k,String(v));out.requests++;const r=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});if(r.status===429){const h=r.headers?.get?.("Retry-After");const n=h&&(/^\d+$/.test(h)?Number(h)*1000:Date.parse(h)-now);throw {status:"rate-limited",retryMs:Number.isFinite(n)?Math.max(300000,Math.min(n,86400000)):300000};}if(!r.ok)throw {status:[401,402,403,404].includes(r.status)?"permission":"retry"};return r.json();}
+ async function get(path,q){if(out.requests>=3)throw {status:"partial"};if(!await leaseActive())throw {status:"retry"};const u=new URL("https://api.zernio.com/v2"+path);for(const [k,v] of Object.entries(q))u.searchParams.set(k,String(v));out.requests++;const r=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});if(r.status===429){const h=r.headers?.get?.("Retry-After");const n=h&&(/^\d+$/.test(h)?Number(h)*1000:Date.parse(h)-now);throw {status:"rate-limited",retryMs:Number.isFinite(n)?Math.max(300000,Math.min(n,86400000)):300000};}if(!r.ok)throw {status:q.cursor&&[400,410].includes(r.status)?"cursor-rejected":[401,402,403,404].includes(r.status)?"permission":"retry"};return r.json();}
  try{
   if(!await leaseActive())return {...out,status:"retry"};
   const control=await db.prepare("SELECT a.recovery_after_at AS cutover FROM social_inbox_account_control a JOIN social_inbox_control g ON g.singleton=1 WHERE a.account_id=? AND a.paused=0 AND g.paused=0").bind(route.accountId).first();
@@ -45,8 +46,12 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
     const existing=await db.prepare("SELECT event_key FROM social_inbox_pending WHERE event_key=? AND account_id=?").bind(eventKey,route.accountId).first();
     if(existing?.event_key!==eventKey)throw {status:"retry"}; // never advance on a failed queue write
   };
+  // A positive scoped STOP is meaningful even when the conversation already has an owner reply.
+  const optedOut=async(id)=>{if(!await leaseActive())throw {status:"retry"};await persistSocialOptout(env,route,id);};
+  const recentStop=t=>Number.isFinite(t)&&t<=now&&now-t<72*3600000;
   const q={accountId:route.accountId,platform:route.platform,limit:1,...(s.parent?{cursor:s.parent}:{})};
-  const p=await get(channel==="comments"?"/comments/posts":"/conversations",channel==="comments"?{...q,minComments:1,sort:"created-desc"}:{...q,status:"active",folder:"inbox",sort:"last-message-desc"});
+  let p;
+  try{p=await get(channel==="comments"?"/comments/posts":"/conversations",channel==="comments"?{...q,minComments:1,sort:"created-desc"}:{...q,status:"active",folder:"inbox",sort:"last-message-desc"});}catch(e){if(e?.status!=="cursor-rejected")throw e;await advance(start());return {...out,status:"scan-cursor-reset"};}
   if(!list(p,route)||p.pagination.nextCursor!==null&&p.pagination.nextCursor===s.parent)throw {status:"schema"};
   const nextParent=()=>p.pagination.hasMore?{...start(),parent:p.pagination.nextCursor,steps:s.steps+1}:start();
   const parent=p.data[0];
@@ -54,10 +59,12 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
   if(s.subject!==null&&s.subject!==parent.id){await advance({...start(),parent:s.parent,steps:s.steps+1});return {...out,status:"scan-parent-changed"};}
   if(channel==="comments"){
    if(parent.isAd||parent.adId)throw {status:"schema"};
-   const c=await get("/comments",{accountId:route.accountId,postId:parent.id,limit:25,...(s.child?{cursor:s.child}:{})});
+   let c;
+   try{c=await get("/comments",{accountId:route.accountId,postId:parent.id,limit:25,...(s.child?{cursor:s.child}:{})});}catch(e){if(e?.status!=="cursor-rejected")throw e;await advance({...start(),parent:s.parent,steps:s.steps+1});return {...out,status:"scan-cursor-reset"};}
    if(!page(c,25)||c.meta?.platform!==route.platform||c.meta.postId!==parent.id||c.meta.adId||!c.data.every(x=>commentScope(x,route,parent.id))||c.pagination.nextCursor!==null&&c.pagination.nextCursor===s.child)throw {status:"schema"};
    for(const x of c.data){
     const t=stamp(x.createdTime);
+    if(recentStop(t)&&x.from?.isOwner===false&&valid(x.from.id)&&x.isHidden===false&&isSocialOptout(x.message)){await optedOut(x.from.id);continue;}
     if(!Number.isFinite(t)||x.from?.isOwner===true||x.isHidden!==false||x.canReply!==true||x.parentId)continue;
     if(Array.isArray(x.replies)&&x.replies.some(r=>r.from?.isOwner===true)){out.answered++;continue;}
     if(x.from?.isOwner!==false||!valid(x.from?.id)||!Number.isSafeInteger(x.replyCount)||!Array.isArray(x.replies)||x.replyCount!==x.replies.length||x.replies.some(r=>r.from?.isOwner!==false)||typeof x.message!=="string"||!x.message.trim()){out.unknown++;continue;}
@@ -67,10 +74,15 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
   }else{
    if(parent.status!=="active"||!valid(parent.participantId))throw {status:"schema"};
    const t=stamp(parent.updatedTime);
-   if(Number.isFinite(t)&&t<=now&&now-t<24*3600000){
+   if(Number.isFinite(t)&&t<=now&&now-t<72*3600000){
     const h=await get("/conversations/"+encodeURIComponent(parent.id)+"/messages",{limit:100,sort:"sent-desc"});
     if(!page(h,100)||h.sortApplied!=="sent-desc"||!h.data.every(m=>valid(m.id)&&scope(m,route)&&m.conversationId===parent.id&&["incoming","outgoing"].includes(m.direction)&&Number.isFinite(stamp(m.createdAt))))throw {status:"schema"};
     const rows=[...h.data].sort((a,b)=>stamp(b.createdAt)-stamp(a.createdAt)),m=rows[0];
+    // Reject ambiguous duplicate IDs before interpreting any message. A verified positive STOP
+    // does not require negative proof from the rest of a paginated conversation.
+    if(new Set(rows.map(x=>x.id)).size!==rows.length)throw {status:"schema"};
+    const stop=rows.some(x=>x.direction==="incoming"&&x.senderId===parent.participantId&&!x.isDeleted&&!x.contentNotRetained&&!x.noRenderableContent&&!x.deliveryError&&recentStop(stamp(x.createdAt))&&isSocialOptout(x.message));
+    if(stop){await optedOut(parent.participantId);await advance(nextParent());return {...out,status:p.pagination.hasMore?"scan-progress":"scan-cycle-end"};}
     // A validated newest-first prefix may nominate the latest inbound; exact reader must prove its safety window before sending.
     const prefixOk=!h.pagination.hasMore||(h.data.length>=2&&h.data.every((x,i)=>i===0||stamp(x.createdAt)<=stamp(h.data[i-1].createdAt))&&stamp(h.data.at(-1).createdAt)<stamp(m.createdAt));
     if(!prefixOk||!m||new Set(rows.map(x=>x.id)).size!==rows.length||rows.slice(1).some(x=>stamp(x.createdAt)===stamp(m.createdAt)))out.unknown++;
