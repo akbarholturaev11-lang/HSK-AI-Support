@@ -4,14 +4,15 @@ const MAX_ATTEMPTS=5,LEASE_MS=60000;
 export function createPendingStore(db){
   if(!db?.prepare)throw Error("pending store unavailable");
   return {
-    async claim(now){
-      if(!Number.isSafeInteger(now))throw Error("invalid clock");
+    async claim(now,{excludeAccountIds=[]}={}){
+      if(!Number.isSafeInteger(now)||!Array.isArray(excludeAccountIds)||excludeAccountIds.length>13||!excludeAccountIds.every(x=>typeof x==="string"&&/^[a-f0-9]{24}$/.test(x)))throw Error("invalid claim scope");
+      const excluded=excludeAccountIds.length?" AND account_id NOT IN ("+excludeAccountIds.map(()=>"?").join(",")+")":"";
       const token=crypto.randomUUID();
       // Atomic claim across invocations, including expired leases; RETURNING exact private routing metadata.
       const r=await db.prepare(`UPDATE social_inbox_pending SET status='leased',lease_token=?,lease_until=?,attempts=attempts+1
         WHERE event_key=(SELECT event_key FROM social_inbox_pending WHERE attempts<? AND
-        ((status='pending' AND available_at<=?) OR (status='leased' AND lease_until<=?))
-        ORDER BY received_at,event_key LIMIT 1) RETURNING event_key,account_id,event_type,occurred_at,attempts,lease_token`).bind(token,now+LEASE_MS,MAX_ATTEMPTS,now,now).all();
+        ((status='pending' AND available_at<=?) OR (status='leased' AND lease_until<=?))${excluded}
+        ORDER BY received_at,event_key LIMIT 1) RETURNING event_key,account_id,event_type,occurred_at,attempts,lease_token`).bind(token,now+LEASE_MS,MAX_ATTEMPTS,now,now,...excludeAccountIds).all();
       if(r?.success!==true||!Array.isArray(r.results)||r.results.length>1)throw Error("pending claim unverified");
       return r.results[0]??null;
     },
