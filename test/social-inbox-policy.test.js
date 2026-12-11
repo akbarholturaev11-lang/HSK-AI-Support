@@ -40,3 +40,23 @@ test("pilot missing or malformed scope fails closed; normal policy remains uncha
  f.env.SOCIAL_INBOX_PILOT_ONLY="invalid";assert.equal(await f.read(f.ctx),null);
  f.env.SOCIAL_INBOX_PILOT_ONLY="false";assert.ok(await f.read(f.ctx));
 });
+
+test("request-only launch serves new explicit HSK requests across accounts without claiming historical optout coverage",async()=>{
+ const f=fixture();f.enable();
+ f.db.exec("UPDATE social_inbox_release_evidence SET optout_complete=0");
+ assert.equal(await f.read(f.ctx),null);
+ f.env.SOCIAL_INBOX_REQUEST_ONLY="true";
+ assert.ok(await f.read(f.ctx,{action:"comment-private"}));
+ const dm={...f.ctx,event:{...f.ctx.event,channel:"dm",providerCommentId:undefined}};
+ assert.ok(await f.read(dm,{action:"conversation-reply"}));
+ for(const text of ["hi","please send HSK","STOP","HSK 4","thanks"])assert.equal(await f.read({...f.ctx,text}),null);
+ assert.equal(await f.read({...f.ctx,occurredAt:now-61000}),null);
+ assert.equal(await f.read(dm,{action:"conversation-reminder"}),null);
+ const key=await recipientPolicyKey(f.ctx.event,f.ctx.recipientId,secret);
+ f.db.prepare("INSERT INTO social_inbox_optout VALUES(?)").run(key);
+ assert.equal(await f.read(f.ctx),null);
+ f.db.exec("DELETE FROM social_inbox_optout; UPDATE social_inbox_release_evidence SET native_disabled=0");
+ assert.equal(await f.read(f.ctx),null);
+ f.db.exec("UPDATE social_inbox_release_evidence SET native_disabled=1; UPDATE social_inbox_usage_evidence SET complete=0");
+ assert.equal(await f.read(dm),null);
+});

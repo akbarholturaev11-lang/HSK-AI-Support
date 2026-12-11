@@ -51,7 +51,14 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
    const a=await db.prepare(`SELECT e.*,a.recovery_after_at AS active_cutover FROM social_inbox_release_evidence e
      JOIN social_inbox_account_control a ON a.account_id=e.account_id AND a.paused=0
      JOIN social_inbox_control g ON g.singleton=1 AND g.paused=0 WHERE e.account_id=?`).bind(event.accountId).first();
-   if(!a||a.platform!==event.platform||a.credential_group!==route.group||!reference(a.evidence_ref)||!integer(a.verified_at)||!integer(a.valid_until)||a.verified_at>now||a.valid_until<=now||a.valid_until-a.verified_at>24*3600000||!integer(a.cutover_at)||a.cutover_at!==a.active_cutover||context.occurredAt<a.cutover_at||a.native_disabled!==1||a.other_senders_coordinated!==1||a.optout_complete!==1)return null;
+   if(!a||a.platform!==event.platform||a.credential_group!==route.group||!reference(a.evidence_ref)||!integer(a.verified_at)||!integer(a.valid_until)||a.verified_at>now||a.valid_until<=now||a.valid_until-a.verified_at>24*3600000||!integer(a.cutover_at)||a.cutover_at!==a.active_cutover||context.occurredAt<a.cutover_at||a.native_disabled!==1||a.other_senders_coordinated!==1)return null;
+   // Owner-approved initial public rollout: only respond to an explicit NEW
+   // HSK download request. Never attest that historical opt-out import is
+   // complete. Existing recorded opt-outs, fresh history, manual pause, cutover,
+   // permission and quota checks still apply. No reminders or unsolicited sends.
+   const requestOnly=env.SOCIAL_INBOX_REQUEST_ONLY==="true";
+   if(requestOnly&&context.text.trim().toLowerCase()!=="hsk")return null;
+   if(a.optout_complete!==1&&!requestOnly)return null;
    const opt=await db.prepare("SELECT recipient_key FROM social_inbox_optout WHERE recipient_key=?").bind(await recipientPolicyKey(event,context.recipientId,env.SOCIAL_INBOX_EVENT_HMAC_SECRET)).first();
    if(opt)return null;
    const eligiblePrivateReply=event.channel==="comment"&&meta.has(event.platform)&&a.private_verified===1;
