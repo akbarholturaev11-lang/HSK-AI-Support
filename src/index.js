@@ -293,7 +293,7 @@ async function telegramImage(env, message) {
 }
 
 async function askAi(env, userId, lang, input, imageDataUrl = null) {
-  if (!env.AI && !(env.AI_API_KEY && env.AI_MODEL)) return null;
+  if (!env.AI && !(env.AI_API_KEY && env.AI_MODEL) && (!env.OPENROUTER_API_KEY||imageDataUrl)) return null;
   await showTyping(env,userId);
   const typingTimer=setInterval(()=>{void showTyping(env,userId);},4000);
   try {

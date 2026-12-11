@@ -151,3 +151,32 @@ test("balanced evidence includes later topic facts rather than dropping them beh
   assert.ok(sampled.some(x=>x==="[a] a14"));
   assert.equal(sampled[0],"[a] a0");
 });
+
+test("Telegram free failover reuses shared knowledge search without paid fallback",async()=>{
+ const x=fixture(["general","new_feature","pwa"],async()=>{throw Error("quota")});
+ x.env.OPENROUTER_API_KEY="test-secret";x.env.BACKUP_ENABLED="true";x.env.BACKUP_BILLING_APPROVED="true";x.env.BACKUP_SPEND_CAP_VERIFIED="true";x.env.AI_GATEWAY_ID="test";
+ let calls=0;
+ const fetcher=async(url,o)=>{calls++;assert.equal(url,"https://openrouter.ai/api/v1/chat/completions");const b=JSON.parse(o.body);assert.equal(b.model,"openrouter/free");assert.deepEqual(b.provider.max_price,{prompt:0,completion:0});assert.equal(b.provider.zdr,true);assert.equal(b.provider.data_collection,"deny");assert.ok(b.messages.every(m=>typeof m.content==="string"));assert.ok(!JSON.stringify(b).includes("123456789"));
+ return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(calls===1?{action:"search_more",topics:["new_feature"]}:{action:"answer",answer:"В приложении есть уроки HSK."})}}]})}};
+ const result=await generateSupportAnswer(x.env,{userId:123456789,lang:"ru",input:"Какие уроки есть?",claimQuota:x.claimQuota,fetcher});
+ assert.equal(result,"В приложении есть уроки HSK.");assert.equal(x.models.length,1);assert.equal(calls,2);assert.equal(x.quota.length,0);
+});
+test("Telegram free fallback never receives screenshots or private input",async()=>{
+ for(const args of [{input:"Как открыть урок?",imageDataUrl:"data:image/png;base64,private"},{input:"Проверь мой аккаунт"},{input:"Моя почта person@example.com"},{input:"Я оплатил, деньги списали"},{input:"Мой номер +12345678901"}]){
+ const x=fixture(["general"],async()=>{throw Error("quota")});x.env.OPENROUTER_API_KEY="test-secret";let calls=0;
+ const result=await generateSupportAnswer(x.env,{userId:17,lang:"ru",claimQuota:x.claimQuota,fetcher:async()=>{calls++;throw Error("must not send")},...args});
+ assert.equal(result,null);assert.equal(calls,0);
+ }
+});
+test("Telegram free fallback sanitizes history and fails closed on provider error",async()=>{
+ const x=fixture(["general"],async()=>{throw Error("quota")});x.env.OPENROUTER_API_KEY="test-secret";
+ x.env.DB={prepare(){return {bind(){return {all:async()=>({results:[{role:"user",text:"person@example.com"},{role:"assistant",text:"В приложении есть уроки."}]})}}}}};
+ let calls=0;
+ const result=await generateSupportAnswer(x.env,{userId:17,lang:"ru",input:"Какие уроки?",claimQuota:x.claimQuota,fetcher:async(url,o)=>{calls++;const b=JSON.parse(o.body);assert.ok(!JSON.stringify(b).includes("person@example.com"));assert.ok(b.messages.some(m=>m.content==="В приложении есть уроки."));return {ok:false,status:429}}});
+ assert.equal(result,null);assert.equal(calls,1);assert.equal(x.quota.length,0);
+});
+test("healthy Telegram primary never invokes OpenRouter",async()=>{
+ const x=fixture(["general"],async()=>({action:"answer",answer:"В приложении есть уроки."}));x.env.OPENROUTER_API_KEY="test-secret";let calls=0;
+ assert.equal(await generateSupportAnswer(x.env,{userId:17,lang:"ru",input:"Какие уроки?",claimQuota:x.claimQuota,fetcher:async()=>{calls++;throw Error("unexpected")}}),"В приложении есть уроки.");
+ assert.equal(calls,0);assert.equal(x.models.length,1);
+});
