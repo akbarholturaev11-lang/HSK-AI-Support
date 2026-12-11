@@ -29,6 +29,7 @@ export async function recipientPolicyKey(event,recipientId,secret){
 // Optional one-event pilot restriction. It only narrows normal policy; it never
 // grants a permission, bypasses opt-out/quota, or activates a sender.
 export async function pilotEventAllowed(env,context,now=Date.now()){
+ if(env?.SOCIAL_INBOX_REQUEST_ONLY==="true"&&(typeof context?.text!=="string"||context.text.trim().toLowerCase()!=="hsk"))return false;
  if(env?.SOCIAL_INBOX_PILOT_ONLY===undefined||env.SOCIAL_INBOX_PILOT_ONLY==="false")return true;
  if(env.SOCIAL_INBOX_PILOT_ONLY!=="true")return false;
  const e=context?.event,until=Number(env.SOCIAL_INBOX_PILOT_UNTIL),target=env.SOCIAL_INBOX_PILOT_EVENT_KEY;
