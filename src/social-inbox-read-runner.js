@@ -2,7 +2,7 @@ import {observeFeedback,finishFeedback} from "./social-inbox-feedback.js";
 import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
 import {notifySocialOperator,notifySocialUsageWarning} from "./social-inbox-operator.js";
 import {createDraftCache} from "./social-inbox-draft-cache.js";
-import {persistSocialOptout,recipientPolicyKey,pilotEventAllowed} from "./social-inbox-policy.js";
+import {persistSocialOptout,recipientPolicyKey} from "./social-inbox-policy.js";
 import {executeExactCandidate} from "./social-inbox-execution.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
@@ -50,7 +50,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       const state=Number.isSafeInteger(result.humanAt)?await control.observeHuman(thread,result.humanAt):await control.state(thread);
       if(state.paused&&result.status==="exact-candidate"){result={...result,status:"human-paused",candidate:0,context:undefined};}
     }
-    if(item&&locator&&result.status==="exact-candidate"&&await pilotEventAllowed(env,result.context,clock())){
+    if(item&&locator&&result.status==="exact-candidate"){
       // Both the event claim and credential-group lock must still be owned.
       const leaseActive=async()=>{
         const at=clock();
@@ -146,7 +146,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
   await drainPendingReads(env,{clock,fetcher,operatorTelegram,readPolicy,start});
   if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
   // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).
-  for(const r of fallbackRoutes(scheduledTime).slice(0,4)){
+  for(const r of fallbackRoutes(scheduledTime)){
     if(clock()-start>=20000)break;
     const channel=["instagram","facebook"].includes(r.platform)&&Math.floor(scheduledTime/900000)%2===1?"dm":"comments";
     try{await readRoute(env,r,channel,{clock,fetcher,readPolicy});}catch{}

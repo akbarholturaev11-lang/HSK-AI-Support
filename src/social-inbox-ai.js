@@ -86,7 +86,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
-  if(text.trim().toLowerCase()==="hsk"||intent==="positive"){
+  if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install","pricing","product"].includes(intent)&&!validateFreeProof(proof,now))){
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
     return {status:"template",language,plan};
   }

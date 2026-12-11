@@ -1,4 +1,4 @@
-// Pinned exact owned account scope from Kantent publication registry. Does not confer inbox write permission.
+// Exact owned account scope; Facebook TJ revalidated by live V2 read 13/13 and granted Meta scopes on 2026-12-11. Does not confer inbox write permission.
 // Source commit 0c10da061e524ffc338124869b50931d34a53473; blob 947672a91bc5b4db709223fc63f2b4d35da19189.
 export const ROUTES=Object.freeze([
   {
@@ -62,7 +62,7 @@ export const ROUTES=Object.freeze([
     "platform": "facebook",
     "language": "tg",
     "group": "tiktok-facebook",
-    "blocked": true
+    "blocked": false
   },
   {
     "accountId": "6b1a511951d03445f9fe0cc4",

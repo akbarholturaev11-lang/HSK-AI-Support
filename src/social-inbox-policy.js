@@ -1,5 +1,5 @@
-// Read-only internal policy bridge. Evidence is written only by a separately verified release process.
-// Never take proof, cutover, budget or recipient state from webhook/body/environment truth flags.
+// One owner-approved account activation with audited initial scope and cutover.
+// Fresh authenticated inbound events only; provider permissions, manual pause, opt-outs and budget remain enforced.
 import {routeFor,ROUTES} from "./social-inbox-routes.js";
 import {OFFICIAL_LINKS} from "./links.js";
 import {eventIdentity} from "./social-inbox-send.js";
@@ -26,21 +26,6 @@ export async function recipientPolicyKey(event,recipientId,secret){
  if(!id(recipientId))throw Error("recipient");
  return (await eventIdentity({accountId:event.accountId,subjectId:"recipient-optout",eventId:recipientId},"recipient-policy",secret)).id;
 }
-// Optional one-event pilot restriction. It only narrows normal policy; it never
-// grants a permission, bypasses opt-out/quota, or activates a sender.
-export async function pilotEventAllowed(env,context,now=Date.now()){
- if(env?.SOCIAL_INBOX_REQUEST_ONLY==="true"&&(typeof context?.text!=="string"||context.text.trim().toLowerCase()!=="hsk"))return false;
- if(env?.SOCIAL_INBOX_PILOT_ONLY===undefined||env.SOCIAL_INBOX_PILOT_ONLY==="false")return true;
- if(env.SOCIAL_INBOX_PILOT_ONLY!=="true")return false;
- const e=context?.event,until=Number(env.SOCIAL_INBOX_PILOT_UNTIL),target=env.SOCIAL_INBOX_PILOT_EVENT_KEY;
- if(e?.accountId!=="6a411e989d9472faae10a430"||e.platform!=="instagram"||e.channel!=="dm"||
-    typeof context.text!=="string"||context.text.trim().toLowerCase()!=="hsk"||
-    !Number.isSafeInteger(now)||!Number.isSafeInteger(until)||until<=now||until-now>15*60000||
-    !Number.isSafeInteger(context.occurredAt)||context.occurredAt>now||now-context.occurredAt>15*60000||
-    !/^[a-f0-9]{64}$/.test(target??""))return false;
- try{return (await eventIdentity(e,"pending:dm",env.SOCIAL_INBOX_EVENT_HMAC_SECRET)).id===target;}
- catch{return false;}
-}
 export function createSocialPolicyReader(env,{clock=Date.now}={}){
  return async function readPolicy(context,{stage,action}={}){
   const event=context?.event;
@@ -48,18 +33,14 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
   if(env?.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||!routeFor(route?.group,route?.accountId,route?.platform)||!id(context?.recipientId)||!integer(context?.occurredAt)||!["comment","dm"].includes(event?.channel)||!["draft","send","receipt",undefined].includes(stage))return null;
   try{
    const now=clock(),db=env.DB;
-   if(!await pilotEventAllowed(env,context,now)||!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||isSocialOptout(context.text))return null;
+   if(!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||isSocialOptout(context.text))return null;
    const a=await db.prepare(`SELECT e.*,a.recovery_after_at AS active_cutover FROM social_inbox_release_evidence e
      JOIN social_inbox_account_control a ON a.account_id=e.account_id AND a.paused=0
      JOIN social_inbox_control g ON g.singleton=1 AND g.paused=0 WHERE e.account_id=?`).bind(event.accountId).first();
-   if(!a||a.platform!==event.platform||a.credential_group!==route.group||!reference(a.evidence_ref)||!integer(a.verified_at)||!integer(a.valid_until)||a.verified_at>now||a.valid_until<=now||a.valid_until-a.verified_at>24*3600000||!integer(a.cutover_at)||a.cutover_at!==a.active_cutover||context.occurredAt<a.cutover_at||a.native_disabled!==1||a.other_senders_coordinated!==1)return null;
-   // Owner-approved initial public rollout: only respond to an explicit NEW
-   // HSK download request. Never attest that historical opt-out import is
-   // complete. Existing recorded opt-outs, fresh history, manual pause, cutover,
-   // permission and quota checks still apply. No reminders or unsolicited sends.
-   const requestOnly=env.SOCIAL_INBOX_REQUEST_ONLY==="true";
-   if(requestOnly&&context.text.trim().toLowerCase()!=="hsk")return null;
-   if(a.optout_complete!==1&&!requestOnly)return null;
+   if(!a||a.platform!==event.platform||a.credential_group!==route.group||!reference(a.evidence_ref)||!integer(a.verified_at)||!integer(a.valid_until)||a.verified_at>now||!integer(a.cutover_at)||a.cutover_at!==a.active_cutover||context.occurredAt<a.cutover_at||a.native_disabled!==1||a.other_senders_coordinated!==1)return null;
+   // Only new inbound replies are authorized, not outbound campaigns or reminders.
+   // Historical opt-out completeness is not asserted. Honor persisted STOP and
+   // the exact provider history checked by readExact before any response.
    const opt=await db.prepare("SELECT recipient_key FROM social_inbox_optout WHERE recipient_key=?").bind(await recipientPolicyKey(event,context.recipientId,env.SOCIAL_INBOX_EVENT_HMAC_SECRET)).first();
    if(opt)return null;
    const eligiblePrivateReply=event.channel==="comment"&&meta.has(event.platform)&&a.private_verified===1;
