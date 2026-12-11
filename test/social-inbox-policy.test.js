@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
-import {createSocialPolicyReader,recipientPolicyKey} from "../src/social-inbox-policy.js";
+import {createSocialPolicyReader,recipientPolicyKey,pilotEventAllowed} from "../src/social-inbox-policy.js";
+import {exactPendingKey} from "../src/social-inbox-recovery.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),secret="test-only-secret-32-byte-minimum-value";
 function fixture(){
@@ -18,3 +19,24 @@ test("verified scoped fresh evidence and quota only, no assumed AI proof",async(
 test("stale quota or unknown private entitlement not bypassed",async()=>{const f=fixture();f.enable();f.db.exec("UPDATE social_inbox_usage_evidence SET checked_at="+(now-301000));assert.equal(await f.read(f.ctx),null);f.db.exec("UPDATE social_inbox_release_evidence SET private_verified=0");assert.equal((await f.read(f.ctx)).eligiblePrivateReply,false);assert.equal(await f.read(f.ctx,{action:"comment-private"}),null);});
 test("no optout proof, recorded optout, STOP and uncoordinated native sender are blocked",async()=>{const f=fixture();f.enable();assert.equal(await f.read({...f.ctx,text:"STOP"}),null);const key=await recipientPolicyKey(f.ctx.event,f.ctx.recipientId,secret);f.db.prepare("INSERT INTO social_inbox_optout VALUES(?)").run(key);assert.equal(await f.read(f.ctx),null);f.db.exec("DELETE FROM social_inbox_optout;UPDATE social_inbox_release_evidence SET native_disabled=0");assert.equal(await f.read(f.ctx),null);});
 test("expired evidence and mismatched cutover cannot authorize",async()=>{const f=fixture();f.enable();f.db.exec("UPDATE social_inbox_release_evidence SET valid_until="+now);assert.equal(await f.read(f.ctx),null);f.db.exec("UPDATE social_inbox_release_evidence SET valid_until="+(now+1000)+";UPDATE social_inbox_account_control SET recovery_after_at="+(now-30000));assert.equal(await f.read(f.ctx),null);});
+
+test("pilot permits exactly one selected RU Instagram HSK DM and keeps every release gate",async()=>{
+ const f=fixture(),event={...f.ctx.event,channel:"dm",subjectId:"owner-test-conversation",eventId:"owner-test-event",providerCommentId:undefined},ctx={...f.ctx,event},env=f.env;
+ env.SOCIAL_INBOX_PILOT_ONLY="true";env.SOCIAL_INBOX_PILOT_UNTIL=String(now+60000);
+ env.SOCIAL_INBOX_PILOT_EVENT_KEY=await exactPendingKey(route,{kind:"dm",subjectId:event.subjectId,eventId:event.eventId},secret);
+ assert.equal(await pilotEventAllowed(env,ctx,now),true);
+ assert.equal(await f.read(ctx),null,"pilot does not grant release proof");
+ f.enable();assert.ok(await f.read(ctx,{stage:"send",action:"conversation-reply"}));
+ for(const other of [{...ctx,event:{...event,eventId:"other"}},{...ctx,event:{...event,subjectId:"other"}},{...ctx,event:{...event,accountId:"another"}},{...ctx,event:{...event,channel:"comment"}},{...ctx,text:"another message"},{...ctx,occurredAt:now-16*60000}]){
+  assert.equal(await pilotEventAllowed(env,other,now),false);assert.equal(await f.read(other),null);
+ }
+ assert.equal(await pilotEventAllowed(env,ctx,now+60000),false);
+ f.db.exec("UPDATE social_inbox_usage_evidence SET complete=0");assert.equal(await f.read(ctx),null);
+ f.db.exec("UPDATE social_inbox_usage_evidence SET complete=1; UPDATE social_inbox_control SET paused=1");assert.equal(await f.read(ctx),null);
+});
+test("pilot missing or malformed scope fails closed; normal policy remains unchanged",async()=>{
+ const f=fixture();f.enable();assert.ok(await f.read(f.ctx));
+ f.env.SOCIAL_INBOX_PILOT_ONLY="true";assert.equal(await f.read(f.ctx),null);
+ f.env.SOCIAL_INBOX_PILOT_ONLY="invalid";assert.equal(await f.read(f.ctx),null);
+ f.env.SOCIAL_INBOX_PILOT_ONLY="false";assert.ok(await f.read(f.ctx));
+});
