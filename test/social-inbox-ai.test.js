@@ -36,3 +36,30 @@ test("actual TJ and UZ owner tests receive course facts and free answer, not a d
 
 test("live DM with unavailable inference does not send generic error repeatedly",async()=>{const f=fixture();for(const text of ["Масалан чи хел","Меомузам","Ту чи гауфта истоди"]){const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,language:"tg",channel:"dm"},text,history:[]},proof:undefined,eligibleConversation:true}));assert.equal(r.status,"review");assert.equal(r.reason,"no-meaningful-answer");assert.equal(r.answer,undefined);}assert.equal(f.calls(),0);});
 test("real Tajik product subject and Korean-language messages answer Chinese product focus from knowledge",async()=>{const f=fixture();f.env.KB.get=async path=>{const topic=path.split("/")[1].replace(".json","");return {json:async()=>({topic,source_commit:"a".repeat(40),facts:topic==="general"?["HSK AI is a Chinese-language learning product combining structured lessons."]:["CURRENT STANDARD FREE limits, owner-confirmed: lesson.start 2/day.","Paid Pro is PRO_ACTIVE only with approved payment."]})}};for(const text of ["Ин аз чи фан аст","Карегия меомузам","Ин аз чи фан аст\nОмухтан ройгон аст"]){const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,language:"tg",channel:"dm"},text},proof:undefined,eligibleConversation:true}));assert.equal(r.reason,"verified-product-subject");assert.match(r.answer,/забони хитоӣ/);assert.ok(r.answer.length<220);}assert.equal(f.calls(),0);});
+
+// Owner-confirmed Free relies on provider hard limit, not a synthetic minute-by-minute proof.
+test("confirmed Cloudflare Free uses contextual AI without expiring evidence, once per event",async()=>{
+ const f=fixture();f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";let history;
+ f.env.AI.run=async(model,p)=>{assert.equal(model,"@cf/google/gemma-4-26b-a4b-it");history=p.messages;return {response:JSON.stringify({action:"answer",answer:"Дар барнома забони хитоиро меомӯзед."})}};
+ const options=args("Масалан чи хел",{context:{event:{...event,channel:"dm",language:"tg"},text:"Масалан чи хел",history:[{role:"user",content:"Ин аз чи фан аст"}]},proof:undefined});
+ assert.equal((await draftSocialReply(f.env,options)).status,"ai-draft");
+ assert.ok(history.some(x=>x.content==="Ин аз чи фан аст"));
+ assert.equal((await draftSocialReply(f.env,options)).status,"review");
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_ai_attempts").get().n,1);
+});
+test("free OpenRouter works independently and after Cloudflare quota failure; no paid fallback",async()=>{
+ for(const primary of [false,true]){
+ const f=fixture();f.env.OPENROUTER_API_KEY="test-secret";if(primary)f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";
+ let cf=0,or=0;f.env.AI.run=async()=>{cf++;throw Error("free quota")};
+ const fetcher=async(url,o)=>{or++;assert.equal(url,"https://openrouter.ai/api/v1/chat/completions");const b=JSON.parse(o.body);assert.equal(b.model,"openrouter/free");assert.deepEqual(b.provider.max_price,{prompt:0,completion:0});assert.equal(b.provider.zdr,true);assert.equal(b.provider.data_collection,"deny");return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({action:"answer",answer:"В HSK AI изучают китайский язык."})}}]})}};
+ const options=args("Какие уроки?",{proof:undefined,fetcher});
+ assert.equal((await draftSocialReply(f.env,options)).status,"ai-draft");
+ await draftSocialReply(f.env,options);
+ assert.equal(or,1);assert.equal(cf,primary?1:0);
+ }
+});
+test("AI first for product question rather than fixed pricing response",async()=>{
+ const f=fixture();f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";
+ const r=await draftSocialReply(f.env,args("Можно учиться с нуля бесплатно?",{proof:undefined}));
+ assert.equal(r.status,"ai-draft");assert.equal(f.calls(),1);
+});

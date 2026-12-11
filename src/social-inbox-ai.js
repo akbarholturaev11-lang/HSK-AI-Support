@@ -80,6 +80,16 @@ export async function reserveSocialAi(db,{id,now,proof}={}){
     return result?.length===2&&result.every(x=>x.success===true)&&result[0].meta?.changes===1&&result[1].meta?.changes===1;
   }catch{return false;}
 }
+// When the owner confirms Workers Free, the provider's hard free quota is
+// authoritative. No synthetic billing evidence and no automatic paid upgrade.
+// The same event identity prevents repeated inference, including fallback.
+async function reserveFreeEvent(db,id,now){
+  if(!db?.batch||!hash(id)||!Number.isSafeInteger(now))return false;
+  try{
+    const r=await db.batch([db.prepare("INSERT INTO social_inbox_ai_attempts(id,day,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING").bind(id,new Date(now).toISOString().slice(0,10),now)]);
+    return r?.[0]?.success===true&&r[0].meta?.changes===1;
+  }catch{return false;}
+}
 // Classify only the three owner-approved operator categories. No raw text in notification metadata.
 export function operatorCategory(text,language){
   if(typeof text!=="string"||!text.trim()||text.length>600||sensitive.test(text))return null;
@@ -106,7 +116,7 @@ export async function draftSocialReply(env,options={}){
   }
   return draft;
 }
-async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false}={}){
+async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleConversation=false,eligiblePrivateReply=false,fetcher=fetch}={}){
   const event=context?.event,text=context?.text;
   if(!event||!["comment","dm"].includes(event.channel)||!["ru","tg","uz"].includes(event.language)||typeof text!=="string"||!text.trim()||text.length>600)return blocked("invalid-or-untrusted");
   if(env?.SOCIAL_INBOX_HUMAN_CONTROL_ENABLED==="true"){
@@ -120,6 +130,45 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
+  const metered=validateFreeProof(proof,now);
+  const ownerFree=env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true";
+  const primary=!!env?.AI?.run&&(metered||ownerFree);
+  const backup=typeof env?.OPENROUTER_API_KEY==="string"&&!!env.OPENROUTER_API_KEY.trim();
+  let aiFailure=null;
+  // Keep an exact link keyword deterministic, but normal questions use AI first.
+  if(text.trim().toLowerCase()!=="hsk"&&intent!=="positive"&&env?.SOCIAL_INBOX_AI_DRAFT_ENABLED==="true"&&(primary||backup)&&env.KB?.get){
+    const history=event.channel==="dm"&&Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
+      if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateCase.test(m.content))return [];
+      const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
+    }):[];
+    const topics=rankKnowledgeTopics(text,history,KNOWLEDGE_TOPICS).slice(0,3);
+    const records=await readKnowledgeTopics(env,topics);
+    const facts=knowledgeEvidenceFacts(records,5000);
+    if(!facts.length)aiFailure=safeFallback(language,"unknown","knowledge-unavailable");
+    else{
+      let attempt;
+      try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
+      let reserved=false,primaryReserved=false;
+      if(primary){
+        primaryReserved=ownerFree?await reserveFreeEvent(env.DB,attempt,now):await reserveSocialAi(env.DB,{id:attempt,now,proof});
+        reserved=primaryReserved;
+      }
+      // Free backup remains available if the primary budget is unavailable.
+      if(!reserved&&backup)reserved=await reserveFreeEvent(env.DB,attempt,now);
+      if(!reserved)aiFailure=safeFallback(language,"temporary","budget-or-duplicate");
+      else{
+        const opts={lang,input:text,facts,history,fetcher};
+        let answer=primaryReserved?await generateSocialSupportDraft(env,opts):null;
+        const valid=x=>aiAnswerSafe(x)&&!isObviouslyWrongLanguage(lang,x);
+        if(!valid(answer)&&backup){
+          const cleaned=sanitizeConversationText(text);
+          if(cleaned&&!privateCase.test(text))answer=await generateSocialSupportDraft(env,{...opts,input:cleaned,provider:"openrouter"});
+        }
+        if(valid(answer))return {status:"ai-draft",language,answer};
+        aiFailure=safeFallback(language,"unknown","answer-unverified");
+      }
+    }
+  }
   const free=simpleFree.test(text.trim())||(freeQuestion.test(text)&&!objection.test(text)),price=simplePrice.test(text.trim())||intent==="pricing";
   if((productSubject.test(text)||otherLanguage.test(text))&&!privateCase.test(text)&&!objection.test(text)&&!validateFreeProof(proof,now)){
     const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);
@@ -155,22 +204,5 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
     return {status:"template",language,plan};
   }
-  if(env?.SOCIAL_INBOX_AI_DRAFT_ENABLED!=="true"||!env.AI?.run||!env.KB?.get||!validateFreeProof(proof,now))return safeFallback(language,"temporary","free-budget-unverified");
-  // Only known approved product topics; unknown educational questions need verified educational KB first.
-  // History is ephemeral and supplied by the exact authenticated DM reader; never mix accounts.
-  const history=event.channel==="dm"&&Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
-    if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateCase.test(m.content))return [];
-    const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
-  }):[];
-  const topics=rankKnowledgeTopics(text,history,KNOWLEDGE_TOPICS).slice(0,3);
-  const records=await readKnowledgeTopics(env,topics);
-  const facts=knowledgeEvidenceFacts(records,5000);
-  if(!facts.length)return safeFallback(language,"unknown","knowledge-unavailable");
-  let attempt;
-  try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
-  if(!await reserveSocialAi(env.DB,{id:attempt,now,proof}))return safeFallback(language,"temporary","budget-or-duplicate");
-  const answer=await generateSocialSupportDraft(env,{lang,input:text,facts,history});
-  if(!aiAnswerSafe(answer)||isObviouslyWrongLanguage(lang,answer))return safeFallback(language,"unknown","answer-unverified");
-  // A draft is not delivery permission. Do not claim a private reply was sent.
-  return {status:"ai-draft",language,answer};
+  return aiFailure??safeFallback(language,"temporary","free-budget-unverified");
 }
