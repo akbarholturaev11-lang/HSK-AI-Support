@@ -11,6 +11,7 @@ const TERMS = {
   ],
   subscriptions: [
     /подпис/u, /обуна/u, /обун/u, /pro\b/u, /tarif/u, /тариф/u,
+    /бесплат/u, /платно/u, /ройгон/u, /бепул/u, /bepul/u, /narx/u, /сколько стоит/u,
     /plan/u, /discount/u, /скидк/u, /чегирм/u, /нарх/u, /цена/u,
     /renew/u, /продл/u, /renewal/u, /subscription/u
   ],

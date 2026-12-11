@@ -19,6 +19,14 @@ const selfService={
  uz:{private:"Bu suhbatda shaxsiy to‘lovingiz yoki hisobingiz holatini tekshira olmayman. Holatni ilovada tekshiring, to‘lov ma’lumotlari yoki tasdiqlash kodlarini oshkor qilmang.",unknown:"Aniq javobni tasdiqlay olmayman. Nimani bilmoqchisiz yoki qaysi bosqichda muammo yuz berdi? Iltimos, aniqlashtiring.",temporary:"Hozir aniq ma’lumotni tekshira olmayman. Savolingizni yoki muammo yuz bergan bosqichni aniqlashtiring."}
 };
 const safeFallback=(language,kind,reason)=>({status:"self-service-draft",language,answer:selfService[language][kind],reason});
+// Stable, non-numeric product facts. Never invent a current tariff or individual entitlement.
+const basicPricing={
+ ru:{free:"Да, HSK AI можно использовать бесплатно с ограничениями. Для расширенного доступа есть подписка Pro. Актуальные условия и цены можно посмотреть в приложении.",price:"Есть бесплатный доступ с ограничениями и подписка Pro. Актуальная стоимость зависит от выбранного тарифа и отображается в приложении."},
+ tg:{free:"Бале, HSK AI-ро бо маҳдудиятҳо ройгон истифода бурдан мумкин аст. Барои дастрасии васеъ обунаи Pro ҳаст. Нарх ва шартҳои ҳозира дар барнома нишон дода мешаванд.",price:"Дастрасии ройгон бо маҳдудиятҳо ва обунаи Pro мавҷуд аст. Нархи ҳозира аз тарофаи интихобшуда вобаста аст ва дар барнома нишон дода мешавад."},
+ uz:{free:"Ha, HSK AI ilovasidan cheklovlar bilan bepul foydalanish mumkin. Kengaytirilgan imkoniyatlar uchun Pro obunasi bor. Amaldagi narx va shartlar ilovada ko‘rsatiladi.",price:"Cheklangan bepul imkoniyatlar va Pro obunasi mavjud. Amaldagi narx tanlangan tarifga bog‘liq va ilovada ko‘rsatiladi."}
+};
+const simpleFree=/^(?:(?:салом|salom|привет|здравствуйте|hello|hi)[!.,?\s]+)?(?:это\s+)?(?:hsk\s*ai\s+)?(?:бесплатно|бесплатная|бесплатное|бесплатный|платно|ройгон(?:\s+аст)?|бепул(?:\s+ми)?|bepul(?:mi|\s+mi)?|pullikmi|free)(?:\s+ли)?[?!.\s]*$/iu;
+const simplePrice=/^(?:(?:салом|salom|привет|здравствуйте)[!.,?\s]+)?(?:сколько стоит|какая цена|цена|стоимость|тарифы|нарх|чанд пул|нарх чанд пул|нархи чанд|narx|qancha turadi|қанча туради|нархи қанча|narxi qancha)[?!.\s]*$/iu;
 const socialLang=x=>x==="tj"?"tg":x;
 const supportLang=x=>x==="tg"?"tj":x;
 const aiAnswerSafe=x=>typeof x==="string"&&x.trim().length>=3&&x.length<=450&&!sensitive.test(x)&&!/(?:исправлен|сообщил специалистам|хабар бердим|хабар додам|уже отправил|отправили вам|100%|гарантир|guarantee|пулро баргардонд)/iu.test(x);
@@ -60,6 +68,8 @@ export function operatorCategory(text,language){
   if(typeof text!=="string"||!text.trim()||text.length>600||sensitive.test(text))return null;
   const t=text.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu,"'");
   if(isConversationalTurn(t))return null;
+  // A routine availability question does not require human intervention.
+  if(simpleFree.test(t)||simplePrice.test(t))return null;
   if(privateRecord.test(t)||requiresHumanVerification(t))return "private-payment-account";
   if(classify(t,language)==="pricing"||/(?:дорог|дешев|скидк|цен[ауы]|стоимост|сколько стоит|бесплат|тариф|нарх|чанд пул|қимат|гарон|арзон|ройгон|bepul|qimmat|arzon|narx|tarif|chegirma|қанча туради|қиммат|арзон|бепул|чегирма|qancha turadi|почему платн|почему платить)/iu.test(t))return "price-objection";
   if(privateCase.test(t)||/(?:не открыв|не могу войти|вылет|завис|не загружа|сбой|не устанавлива|намешавад|кушода намешавад|намекунад|очилма|ишлама|хатолик|муаммо|ochilmay|ishlamay|muammo|yuklanmay|xatolik|crash|bug)/iu.test(t))return "technical-issue";
@@ -88,6 +98,16 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
+  const free=simpleFree.test(text.trim()),price=simplePrice.test(text.trim())||intent==="pricing";
+  // The shared R2 subscription knowledge confirms the product has FREE limits and paid Pro.
+  // This factual answer needs no model invocation or hard-coded current prices.
+  if(free||price){
+    const records=await readKnowledgeTopics(env,["subscriptions"]);
+    const facts=records.flatMap(r=>r.facts);
+    if(facts.some(s=>/\bFREE limits\b/i.test(s))&&facts.some(s=>/\b(?:paid Pro|Pro plan|Pro trial)\b/i.test(s))){
+      return {status:"self-service-draft",language,answer:basicPricing[language][free?"free":"price"],reason:"verified-subscription-knowledge"};
+    }
+  }
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
   if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install","product"].includes(intent)&&!validateFreeProof(proof,now))){
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
