@@ -11,7 +11,7 @@ import {createInboxStore} from "./social-inbox-store.js";
 import {verifyV2Receipt} from "./social-inbox-receipts.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {routeFor} from "./social-inbox-routes.js";
-import {persistSocialOptout,recipientPolicyKey} from "./social-inbox-policy.js";
+import {persistSocialOptout,recipientPolicyKey,pilotEventAllowed} from "./social-inbox-policy.js";
 const block=reason=>({status:"blocked",reason});
 const meta=new Set(["instagram","facebook"]);
 const sameEvent=(a,b)=>!!a&&!!b&&["accountId","platform","language","channel","subjectId","eventId","providerCommentId"].every(k=>a[k]===b[k]);
@@ -31,6 +31,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
      event.subjectId!==locator.subjectId||event.eventId!==locator.eventId||event.channel!==locator.kind||
      typeof context.recipientId!=="string"||!context.recipientId.trim())return block("context-scope");
   try{
+    if(!await pilotEventAllowed(env,context,clock()))return block("pilot-scope");
     if(!await leaseActive())return block("lease-expired");
     const account=await env.DB.prepare("SELECT paused FROM social_inbox_account_control WHERE account_id=?").bind(event.accountId).first();
     if(account?.paused!==0)return block("account-paused");
