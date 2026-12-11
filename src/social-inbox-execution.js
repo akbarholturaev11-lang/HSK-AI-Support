@@ -59,7 +59,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack"].includes(planned.action))return safe(block("no-safe-plan"));
     if(planned.action==="private-then-public-draft"&&!await prepareAckRecovery(env.DB,context,secret,draft.language,clock()))return safe(block("recovery-state-unavailable"));
     // Re-read the exact source before each action. Never call the AI again to compare plans.
-    let retryMs=0;
+    let retryMs=0,privateReceiptPolicyValid=false;
     // Observe 429 on every transport stage, including POST, recipient resolver
     // and receipt GET. Preserve uncertainty; never retry a reserved write.
     const trackedFetch=async(...args)=>{
@@ -88,6 +88,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       if(args.action==="comment-private"){
         const receiptPolicy=await readPolicy(context,{stage:"receipt",action:args.action,receiptId:args.receiptId});
         if(!proofValid(receiptPolicy,context,clock())||!await leaseActive())return null;
+        privateReceiptPolicyValid=true;
         conversationId=receiptPolicy.conversationVerified===true?receiptPolicy.conversationId:
           await resolvePrivateConversation({event,recipientId:context.recipientId,key,fetcher:trackedFetch});
         if(!conversationId||!await leaseActive())return null;
@@ -95,7 +96,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       return verifyV2Receipt({...args,key,fetcher:trackedFetch,recipientId:context.recipientId,conversationId,now:clock()});
     };
     const recipientKey=await recipientPolicyKey(event,context.recipientId,secret);
-    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive});
+    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:()=>privateReceiptPolicyValid&&retryMs===0});
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";

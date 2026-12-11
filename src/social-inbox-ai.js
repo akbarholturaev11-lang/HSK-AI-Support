@@ -27,6 +27,16 @@ const basicPricing={
 };
 const simpleFree=/^(?:(?:салом|salom|привет|здравствуйте|hello|hi)[!.,?\s]+)?(?:это\s+)?(?:hsk\s*ai\s+)?(?:бесплатно|бесплатная|бесплатное|бесплатный|платно|ройгон(?:\s+аст)?|бепул(?:\s+ми)?|bepul(?:mi|\s+mi)?|pullikmi|free)(?:\s+ли)?[?!.\s]*$/iu;
 const simplePrice=/^(?:(?:салом|salom|привет|здравствуйте)[!.,?\s]+)?(?:сколько стоит|какая цена|цена|стоимость|тарифы|нарх|чанд пул|нарх чанд пул|нархи чанд|narx|qancha turadi|қанча туради|нархи қанча|narxi qancha)[?!.\s]*$/iu;
+// Answer actual learning questions using the verified course guide rather
+// than turning every product question into a download CTA.
+const learnQuestion=/(?:\bhsk\s*[1-6]\b|с нуля|с нул[яе]|начинающ|выучить китайск|уровн[яеи]|аз сифр|омӯхтан|омухтан|дарсҳои hsk|noldan|boshlang|o[‘’ʻ']rgan(?:moq|sam|ish)|darajasigacha)/iu;
+const freeQuestion=/(?:бесплат|ройгон|бепул|bepul|pullikmi)/iu;
+const objection=/(?:дорог|дешев|скидк|қимат|гарон|арзон|qimmat|arzon|chegirma|чегирма|почему платн|почему платить)/iu;
+const courseAnswers={
+ ru:"Да, можно начать с нуля. В HSK AI есть последовательные курсы HSK 1–4: слова, диалоги, грамматика и упражнения. Выбирайте доступный уровень; доступ к отдельным функциям зависит от тарифа.",
+ tg:"Бале, метавонед аз сифр сар кунед. Дар HSK AI курсҳои HSK 1–4 бо луғат, муколама, грамматика ва машқҳо ҳастанд. Аз сатҳи дастрас оғоз кунед; баъзе имкониятҳо аз тарофа вобастаанд.",
+ uz:"Ha, noldan boshlashingiz mumkin. HSK AI’da HSK 1–4 uchun lug‘at, dialog, grammatika va mashqlar ketma-ket berilgan. Mavjud darajani tanlang; ayrim imkoniyatlar tarifga bog‘liq."
+};
 const socialLang=x=>x==="tj"?"tg":x;
 const supportLang=x=>x==="tg"?"tj":x;
 const aiAnswerSafe=x=>typeof x==="string"&&x.trim().length>=3&&x.length<=450&&!sensitive.test(x)&&!/(?:исправлен|сообщил специалистам|хабар бердим|хабар додам|уже отправил|отправили вам|100%|гарантир|guarantee|пулро баргардонд)/iu.test(x);
@@ -69,7 +79,7 @@ export function operatorCategory(text,language){
   const t=text.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu,"'");
   if(isConversationalTurn(t))return null;
   // A routine availability question does not require human intervention.
-  if(simpleFree.test(t)||simplePrice.test(t))return null;
+  if(simpleFree.test(t)||simplePrice.test(t)||(freeQuestion.test(t)&&!objection.test(t)&&!privateCase.test(t)&&!requiresHumanVerification(t)))return null;
   if(privateRecord.test(t)||requiresHumanVerification(t))return "private-payment-account";
   if(classify(t,language)==="pricing"||/(?:дорог|дешев|скидк|цен[ауы]|стоимост|сколько стоит|бесплат|тариф|нарх|чанд пул|қимат|гарон|арзон|ройгон|bepul|qimmat|arzon|narx|tarif|chegirma|қанча туради|қиммат|арзон|бепул|чегирма|qancha turadi|почему платн|почему платить)/iu.test(t))return "price-objection";
   if(privateCase.test(t)||/(?:не открыв|не могу войти|вылет|завис|не загружа|сбой|не устанавлива|намешавад|кушода намешавад|намекунад|очилма|ишлама|хатолик|муаммо|ochilmay|ishlamay|muammo|yuklanmay|xatolik|crash|bug)/iu.test(t))return "technical-issue";
@@ -98,7 +108,18 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
-  const free=simpleFree.test(text.trim()),price=simplePrice.test(text.trim())||intent==="pricing";
+  const free=simpleFree.test(text.trim())||(freeQuestion.test(text)&&!objection.test(text)),price=simplePrice.test(text.trim())||intent==="pricing";
+  // Prefer verified course facts when no inference is available. Do not
+  // promise HSK 3.0 N4 or HSK 5/6, or guarantee exam outcomes.
+  if(learnQuestion.test(text)&&!/(?:hsk\s*[56]|hsk\s*3\.0|n4\b)/iu.test(text)&&!validateFreeProof(proof,now)&&!privateCase.test(text)&&!objection.test(text)){
+    const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);
+    const general=records.find(r=>r.topic==="general")?.facts??[];
+    const sub=records.find(r=>r.topic==="subscriptions")?.facts??[];
+    if(general.some(s=>/HSK 1[–-]4 courses/i.test(s)&&/vocabulary, dialogue, grammar and practice/i.test(s))){
+      const freeVerified=sub.some(s=>/\bFREE limits\b/i.test(s))&&sub.some(s=>/\b(?:paid Pro|Pro plan|Pro trial)\b/i.test(s));
+      if(!free||freeVerified)return {status:"self-service-draft",language,answer:courseAnswers[language]+(free?" "+basicPricing[language].free:""),reason:"verified-course-knowledge"};
+    }
+  }
   // The shared R2 subscription knowledge confirms the product has FREE limits and paid Pro.
   // This factual answer needs no model invocation or hard-coded current prices.
   if(free||price){
@@ -109,7 +130,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     }
   }
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
-  if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install","product"].includes(intent)&&!validateFreeProof(proof,now))){
+  if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install"].includes(intent)&&!validateFreeProof(proof,now))){
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
     return {status:"template",language,plan};
   }

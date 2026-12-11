@@ -53,7 +53,7 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}=
   }catch{return {status:"uncertain"};}
 }
 // Only server-side callbacks are accepted. No external user-supplied gates or raw provider results in output.
-export async function executeReply({event,recipientKey,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true}={}){
+export async function executeReply({event,recipientKey,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true,canPublicFallback=()=>false}={}){
   if(enabled!==true||!store?.reserve||!store?.settle||typeof refresh!=="function"||typeof verifyReceipt!=="function"||typeof planFor!=="function"||
      !event||![event.accountId,event.subjectId,event.eventId].every(validId))return blocked("runtime-unverified");
   if(!publicPlatforms.has(event.platform)||!["comment","dm"].includes(event.channel)||typeof key!=="string"||!key.trim()||
@@ -93,7 +93,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
     const receiptDigest=ok?await digest(secret,["receipt",event.accountId,action,sent.receiptId]):undefined;
     const settled=await store.settle({id:ids.id,attempt:r.attempt,status,verified:ok,receiptDigest});
     if(settled.status!==status)return {status:"uncertain"};
-    return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,...(ok?{receiptId:sent.receiptId}:{})};
+    return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:sent.receiptId}:{})};
   }
   if(plan.action==="recover-private-ack"){
     if(event.channel!=="comment"||!meta.has(event.platform))return blocked("invalid-recovery");
@@ -102,7 +102,16 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
   }
   if(plan.action==="private-then-public-draft"){
     const priv=await step("comment-private",plan.privateMessage);
-    if(priv.status!=="verified-sent")return {status:priv.status,reason:priv.reason,privateStatus:priv.status,publicStatus:"not-attempted",warning:priv.warning===true,rateLimited:priv.rateLimited===true};
+    if(priv.status!=="verified-sent"){
+      // A scoped provider acceptance without independent delivery proof is not
+      // grounds for "DM sent". A neutral public reply is a different, deduped
+      // action, with fresh policy and no additional private send.
+      if(priv.status==="uncertain"&&priv.accepted&&!priv.rateLimited&&canPublicFallback()&&validMessage(plan.publicFallback)){
+        const pub=await step("comment-public",plan.publicFallback,"ordinary-public",priv);
+        return {status:pub.status,privateStatus:priv.status,publicStatus:pub.status,warning:priv.warning===true,rateLimited:pub.rateLimited===true};
+      }
+      return {status:priv.status,reason:priv.reason,privateStatus:priv.status,publicStatus:"not-attempted",warning:priv.warning===true,rateLimited:priv.rateLimited===true};
+    }
     const msg=choosePublicAfterPrivate(plan,priv);
     if(!msg)return {status:"uncertain",publicStatus:"not-attempted"};
     const pub=await step("comment-public",msg,"private-ack",priv);

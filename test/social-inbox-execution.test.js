@@ -134,3 +134,5 @@ test("opt-out committed after reservation prevents provider POST with definitive
  await executeExactCandidate(f.env,{...f.args,initial});
  assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT status FROM social_inbox_events").get().status,"definitive-not-sent");
 });
+
+test("valid receipt policy but missing private receipt gets neutral public fallback; no repeated private send",async()=>{const f=fixture(),initial=await f.initial();const fetcher=async(u,o)=>o.method==="GET"&&new URL(u).pathname.endsWith("/messages")?reply(page([],{sortApplied:"sent-desc"})):f.args.fetcher(u,o);const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"verified-sent");assert.equal(f.writes.length,2);assert.doesNotMatch(f.writes[1].body.text,/Ответили|отправили/i);await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,2);});
