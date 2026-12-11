@@ -54,8 +54,16 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
    const usage=u&&reference(u.evidence_ref)&&u.complete===1&&u.month===month&&integer(u.sent)&&u.sent>=0&&integer(u.checked_at)&&now>=u.checked_at&&now-u.checked_at<=SOCIAL_USAGE_MAX_AGE?{verified:true,complete:true,month,sent:u.sent,checkedAt:new Date(u.checked_at).toISOString()}:null;
    // If private usage is unknown, do not silently change a private-first reply into a public reply.
    if((eligiblePrivateReply||eligibleConversation)&&!usage)return null;
-   const ai=await db.prepare("SELECT proof_json,evidence_ref FROM social_inbox_ai_evidence WHERE singleton=1").bind().first();
-   let aiProof;try{const p=JSON.parse(ai?.proof_json??"null");if(reference(ai?.evidence_ref)&&validateFreeProof(p,now))aiProof=p;}catch{}
+   // Optional legacy meter is relevant only to an unconfirmed Cloudflare
+   // primary at draft time. It must never block OpenRouter or message delivery.
+   let aiProof;
+   if((stage==="draft"||stage===undefined)&&env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED!=="true"&&!env.OPENROUTER_API_KEY){
+     try{
+       const ai=await db.prepare("SELECT proof_json,evidence_ref FROM social_inbox_ai_evidence WHERE singleton=1").bind().first();
+       const p=JSON.parse(ai?.proof_json??"null");
+       if(reference(ai?.evidence_ref)&&validateFreeProof(p,now))aiProof=p;
+     }catch{}
+   }
    return {event,recipientId:context.recipientId,checkedAt:now,optedOut:false,link:OFFICIAL_LINKS.download,eligiblePrivateReply,eligibleConversation,usage,aiProof,
      gates:{enabled:true,accountVerified:true,nativeOverlapCleared:true,freshCandidate:true,writePermissionVerified:true,afterCutover:true,otherSendersCoordinated:true,publicBudgetVerified:publicVerified}};
   }catch{return null;}

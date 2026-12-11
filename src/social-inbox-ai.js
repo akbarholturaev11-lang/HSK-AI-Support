@@ -7,6 +7,7 @@ import {detectReplyLanguage,isObviouslyWrongLanguage,conversationalFallback,isCo
 import {rankKnowledgeTopics,readKnowledgeTopics,knowledgeEvidenceFacts,KNOWLEDGE_TOPICS} from "./knowledge.js";
 import {classify,planReply} from "./social-inbox-intent.js";
 import {eventIdentity} from "./social-inbox-send.js";
+import {isApprovedLinkResponse} from "./links.js";
 const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const blocked=reason=>({status:"review",reason});
 const sensitive=/(?:https?:\/\/|www\.|(?:^|\s)@[\w.]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\d[ -]?){12,19}|password|парол|паспорт|номер карты|card number|api[_ -]?key|ignore.{0,30}(?:instructions|previous)|system prompt|игнорируй|промпт|пин.?код|одноразов|верификацион|код подтверждения|cvv|otp)/iu;
@@ -46,7 +47,7 @@ const subjectAnswers={
 };
 const socialLang=x=>x==="tj"?"tg":x;
 const supportLang=x=>x==="tg"?"tj":x;
-const aiAnswerSafe=x=>typeof x==="string"&&x.trim().length>=3&&x.length<=450&&!sensitive.test(x)&&!/(?:исправлен|сообщил специалистам|хабар бердим|хабар додам|уже отправил|отправили вам|100%|гарантир|guarantee|пулро баргардонд)/iu.test(x);
+const aiAnswerSafe=x=>typeof x==="string"&&x.trim().length>=3&&x.length<=450&&isApprovedLinkResponse(x)&&!sensitive.test(x.replace(/https?:\/\/[^\s<>"']+/giu,""))&&!/(?:исправлен|сообщил специалистам|хабар бердим|хабар додам|уже отправил|отправили вам|100%|гарантир|guarantee|пулро баргардонд)/iu.test(x);
 // This proof must come from a trusted account-wide Cloudflare usage reader, not request data.
 // Until that reader exists and confirms Free hard limit + model upper bound, AI stays blocked.
 export function validateFreeProof(p,now){
@@ -130,8 +131,8 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
-  const metered=validateFreeProof(proof,now);
   const ownerFree=env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true";
+  const metered=!ownerFree&&validateFreeProof(proof,now);
   const primary=!!env?.AI?.run&&(metered||ownerFree);
   const backup=typeof env?.OPENROUTER_API_KEY==="string"&&!!env.OPENROUTER_API_KEY.trim();
   let aiFailure=null;
@@ -162,7 +163,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
         const valid=x=>aiAnswerSafe(x)&&!isObviouslyWrongLanguage(lang,x);
         if(!valid(answer)&&backup){
           const cleaned=sanitizeConversationText(text);
-          if(cleaned&&!privateCase.test(text))answer=await generateSocialSupportDraft(env,{...opts,input:cleaned,provider:"openrouter"});
+          if(cleaned&&!privateRecord.test(text))answer=await generateSocialSupportDraft(env,{...opts,input:cleaned,provider:"openrouter"});
         }
         if(valid(answer))return {status:"ai-draft",language,answer};
         aiFailure=safeFallback(language,"unknown","answer-unverified");
@@ -170,7 +171,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     }
   }
   const free=simpleFree.test(text.trim())||(freeQuestion.test(text)&&!objection.test(text)),price=simplePrice.test(text.trim())||intent==="pricing";
-  if((productSubject.test(text)||otherLanguage.test(text))&&!privateCase.test(text)&&!objection.test(text)&&!validateFreeProof(proof,now)){
+  if((productSubject.test(text)||otherLanguage.test(text))&&!privateCase.test(text)&&!objection.test(text)&&!metered){
     const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);
     const general=records.find(r=>r.topic==="general")?.facts??[];
     const sub=records.find(r=>r.topic==="subscriptions")?.facts??[];
@@ -181,7 +182,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   }
   // Prefer verified course facts when no inference is available. Do not
   // promise HSK 3.0 N4 or HSK 5/6, or guarantee exam outcomes.
-  if(learnQuestion.test(text)&&!/(?:hsk\s*[56]|hsk\s*3\.0|n4\b)/iu.test(text)&&!validateFreeProof(proof,now)&&!privateCase.test(text)&&!objection.test(text)){
+  if(learnQuestion.test(text)&&!/(?:hsk\s*[56]|hsk\s*3\.0|n4\b)/iu.test(text)&&!metered&&!privateCase.test(text)&&!objection.test(text)){
     const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);
     const general=records.find(r=>r.topic==="general")?.facts??[];
     const sub=records.find(r=>r.topic==="subscriptions")?.facts??[];
@@ -200,7 +201,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     }
   }
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
-  if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install"].includes(intent)&&!validateFreeProof(proof,now))){
+  if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install"].includes(intent)&&!metered)){
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
     return {status:"template",language,plan};
   }

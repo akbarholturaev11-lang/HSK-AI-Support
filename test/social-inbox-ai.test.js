@@ -63,3 +63,11 @@ test("AI first for product question rather than fixed pricing response",async()=
  const r=await draftSocialReply(f.env,args("Можно учиться с нуля бесплатно?",{proof:undefined}));
  assert.equal(r.status,"ai-draft");assert.equal(f.calls(),1);
 });
+
+test("free OpenRouter answers a technical navigation question and allows verified official links",async()=>{
+ const f=fixture();f.env.OPENROUTER_API_KEY="test-secret";f.env.AI.run=async()=>{throw Error("must not call unconfirmed CF")};
+ const fetcher=async(url,o)=>({ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({action:"answer",answer:"Откройте https://hskai.app/download и выберите устройство."})}}]})});
+ const r=await draftSocialReply(f.env,args("Не могу установить приложение",{proof:undefined,fetcher}));
+ assert.equal(r.status,"ai-draft");assert.match(r.answer,/https:\/\/hskai\.app\/download/);
+ assert.equal(f.calls(),0);
+});

@@ -296,9 +296,12 @@ export async function generateSocialSupportDraft(env,{lang,input,facts,history=[
       response=await r.json();
     }else return null;
     const raw=getResponseText(response);
-    const json=JSON.parse(raw);
+    // Some free providers wrap JSON in a Markdown fence. Normalize that
+    // harmless formatting difference, but still require a validated decision.
+    const normalized=typeof raw==="string"?raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi,""):null;
+    const json=JSON.parse(normalized);
     if(!json||json.action!=="answer"||typeof json.answer!=="string")return null;
-    const result=decide(response,lang);
-    return result?.status==="answer"?result.answer:null;
+    const result=decide({response:normalized},lang);
+    return result?.status==="answer"?appendOfficialLink(result.answer,{input,lang,history}):null;
   }catch{return null;}
 }

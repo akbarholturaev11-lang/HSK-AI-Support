@@ -136,3 +136,11 @@ test("opt-out committed after reservation prevents provider POST with definitive
 });
 
 test("valid receipt policy but missing private receipt gets neutral public fallback; no repeated private send",async()=>{const f=fixture(),initial=await f.initial();const fetcher=async(u,o)=>o.method==="GET"&&new URL(u).pathname.endsWith("/messages")?reply(page([],{sortApplied:"sent-desc"})):f.args.fetcher(u,o);const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"verified-sent");assert.equal(f.writes.length,2);assert.doesNotMatch(f.writes[1].body.text,/Ответили|отправили/i);await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,2);});
+
+test("ordinary product questions on public-only platforms receive the actual approved answer",()=>{
+ const draft={status:"ai-draft",language:"ru",answer:"В приложении есть уроки HSK 1–4."};
+ for(const platform of ["tiktok","youtube","threads","instagram"]){
+   const plan=planSupportDraft({draft,platform,channel:"comment",text:"Какие уроки в приложении?",eligiblePrivateReply:false});
+   assert.equal(plan.action,"public-draft");assert.equal(plan.message,draft.answer);
+ }
+});
