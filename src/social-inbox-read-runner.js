@@ -75,7 +75,8 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
     // Never return exact context outside this read runner or persist it in health.
     const {context,intent,humanAt,execution,writeRateLimited,optoutRecipient,...safe}=result;return safe;
   }finally{
-    const delay=Math.max(result?.writeRateLimited||result?.status==="permission"?300000:60000,Number.isFinite(result?.retryMs)?result.retryMs:0);
+    // Release successful reads immediately; preserve active leases and actual provider backoff.
+    const delay=Math.max(result?.writeRateLimited||result?.status==="permission"||result?.status==="rate-limited"?300000:result?.status==="retry"||!result?60000:0,Number.isFinite(result?.retryMs)?result.retryMs:0);
     const q=await db.prepare("UPDATE social_inbox_read_guard SET until_at=? WHERE credential_group=? AND lease_token=?").bind(clock()+delay,r.group,token).run();
     if(q?.success!==true)throw Error("read guard unavailable");
   }

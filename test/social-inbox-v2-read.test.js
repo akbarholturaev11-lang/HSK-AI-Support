@@ -43,3 +43,5 @@ test("fallback drain has fixed work cap and honors start-time deadline",async()=
  assert.equal((await drainPendingReads(f.env,{clock:()=>now+15000,start:now})).processed,0);
  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM social_inbox_pending WHERE status='pending'").get().n,8);
 });
+
+test("successful reads drain same credential group without an artificial minute cooldown",async()=>{const f=fixture();f.enqueue("a");f.enqueue("b");const calls=[];assert.equal((await drainPendingReads(f.env,{clock:()=>now,fetcher:fetchComments(calls)})).processed,2);assert.equal(calls.length,4);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending WHERE status='done'").get().n,2);assert.equal(f.db.prepare("SELECT until_at FROM social_inbox_read_guard WHERE credential_group=?").get(route.group).until_at,now);});
