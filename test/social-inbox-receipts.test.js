@@ -20,3 +20,16 @@ test("DM wrong account, incoming, failed/pending or no delivery status never con
 test("partial pagination, 429 and unsupported TikTok DM cannot certify",async()=>{assert.equal((await verifyV2Receipt({...base,fetcher:async()=>response({...commentPage(reply),pagination:{hasMore:true,nextCursor:"same"}})})).verified,false);assert.equal((await verifyV2Receipt({...base,fetcher:async()=>({ok:false,status:429})})).verified,false);assert.equal((await verifyV2Receipt({...base,event:{...dm,platform:"tiktok"},action:"conversation-reply",recipientId,fetcher:async()=>{throw Error("no read");}})).verified,false);});
 
 test("long DM exact sent receipt does not require unrelated older history",async()=>{let calls=0;const r=await verifyV2Receipt({...base,event:dm,action:"conversation-reply",receiptId:"m",recipientId,fetcher:async u=>{calls++;return response(u.pathname.endsWith("/messages")?page([m],{sortApplied:"sent-desc",pagination:{hasMore:true,nextCursor:"older"}}):c);}});assert.equal(r.verified,true);assert.equal(calls,2);});
+
+test("V1 public acknowledgement independently resolves exact nested owner reply",async()=>{
+ for(const platform of ["tiktok","youtube"]){
+  const e={...event,platform},args={...base,event:e,receiptId:undefined};
+  const row={id:"c",platform,replyCount:1,replies:[{id:"r",platform,from:{isOwner:true},message,createdTime:at}]};
+  const body={meta:{accountId:e.accountId,postId:e.subjectId,platform},comments:[row],pagination:{hasMore:false}};
+  const result=await verifyV2Receipt({...args,fetcher:async(u,o)=>{assert.equal(o.method,"GET");assert.ok(u.pathname.startsWith("/v1/inbox/comments/"));assert.equal(u.searchParams.get("accountId"),e.accountId);return response(body);}});
+  assert.equal(result.verified,true);assert.equal(result.receiptId,receiptId);
+  for(const bad of [{...body,meta:{...body.meta,accountId:"other"}},{...body,comments:[{...row,replies:[{...row.replies[0],from:{isOwner:false}}]}]},{...body,comments:[{...row,replies:[{...row.replies[0],createdTime:new Date(now-60000).toISOString()}]}]}]){
+    assert.equal((await verifyV2Receipt({...args,fetcher:async()=>response(bad)})).verified,false);
+  }
+ }
+});

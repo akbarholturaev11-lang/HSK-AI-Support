@@ -50,8 +50,10 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
     if(event.channel==="comment"){
       const listing=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform),{allowPartial:true});
       let rows=Array.isArray(listing)?listing:listing.rows;
-      if(!Array.isArray(listing)){
-        // Large post: use documented parentCommentId query; require exact parent and full child proof.
+      const partialParent=rows.find(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
+      const incomplete=["tiktok","youtube"].includes(event.platform)&&partialParent&&(!Array.isArray(partialParent.replies)||partialParent.replyCount!==partialParent.replies.length)&&!partialParent.replies?.some(x=>x.from?.isOwner===true);
+      if(!Array.isArray(listing)||incomplete){
+        // Large post or truncated inline children: require full exact parent proof.
         const d=await get("/comments",{accountId:route.accountId,postId:event.subjectId,parentCommentId:event.eventId,limit:100});
         const p=d.parentComment;
         if(d.meta?.platform!==route.platform||d.meta.postId!==event.subjectId||d.meta.adId||!Array.isArray(d.data)||d.data.length>100||d.pagination?.hasMore!==false||d.pagination.nextCursor!==null||!p||p.platform!==route.platform||p.platformCommentId!==event.eventId||!matchesCommentId(p.id,event)||!Number.isSafeInteger(p.replyCount)||p.replyCount!==d.data.length||d.data.some(x=>x.platform!==route.platform||!valid(x.platformCommentId)||!matchesCommentId(x.id,{...event,eventId:x.platformCommentId})||![p.id,event.eventId].includes(x.parentId)||typeof x.from?.isOwner!=="boolean")||new Set(d.data.map(x=>x.id)).size!==d.data.length)throw {status:"partial"};

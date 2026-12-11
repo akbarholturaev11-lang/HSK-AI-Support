@@ -20,7 +20,19 @@ test("verified private readback precedes public ack; replay blocked",async()=>{c
 test("HTTP success without independent receipt readback never publicly acknowledges",async()=>{const f=fixture();const r=await executeReply({...f.args,verifyReceipt:async()=>null});assert.equal(r.status,"uncertain");assert.equal(r.publicStatus,"not-attempted");assert.equal(f.calls.length,1);await executeReply(f.args);assert.equal(f.calls.length,1);});
 test("429 and timeout consume reservation, no public reply or blind retry",async()=>{for(const fetcher of [async()=>({ok:false,status:429}),async()=>{throw Error("private token");}]){const f=fixture();let n=0;const r=await executeReply({...f.args,fetcher:async()=>{n++;return fetcher()}});assert.equal(r.status,"uncertain");assert.equal(n,1);await executeReply({...f.args,fetcher:async()=>{n++;return fetcher()}});assert.equal(n,1);}});
 test("disabled runtime, changed account, or changed draft never sends",async()=>{const f=fixture();assert.equal((await executeReply({...f.args,enabled:false})).status,"blocked");assert.equal((await executeReply({...f.args,refresh:async()=>({event:{...event,accountId:"foreign"}})})).status,"blocked");let n=0;assert.equal((await executeReply({...f.args,refresh:async e=>{const b=await f.args.refresh(e);if(n++)b.reply.text="Другой текст";return b;}})).status,"blocked");assert.equal(f.calls.length,0);});
-test("TikTok public only; no private endpoint",async()=>{const f=fixture();await executeReply({...f.args,event:{...event,platform:"tiktok"}});assert.equal(f.calls.length,1);assert.ok(!f.calls[0].url.endsWith("private-replies"));assert.doesNotMatch(f.calls[0].body.text,/Ответили/);});
+test("TikTok and YouTube select V1 public transport once and require independently discovered reply ID",async()=>{
+ for(const platform of ["tiktok","youtube"]){
+ const f=fixture(),e={...event,platform};let posts=0;
+ const fetcher=async(url,o)=>{posts++;assert.ok(url.endsWith("/v1/inbox/comments/post%2Fa"));assert.deepEqual(JSON.parse(o.body),{accountId:e.accountId,commentId:e.eventId,message:"Подробности об HSK AI — по ссылке в профиле."});assert.ok(o.headers["Idempotency-Key"]);return {ok:true,status:200,json:async()=>({})};};
+ const verifyReceipt=async x=>{assert.equal(x.receiptId,undefined);return {...x,status:"verified-sent",verified:true,receiptId:"owned-account:post%2Fa:r"};};
+ const args={...f.args,event:e,fetcher,verifyReceipt};
+ assert.equal((await executeReply(args)).status,"verified-sent");await executeReply(args);assert.equal(posts,1);
+ }
+});
+test("V1 HTTP 200 without independent proof never becomes verified or gets retried",async()=>{
+ const f=fixture();let posts=0;const args={...f.args,event:{...event,platform:"youtube"},fetcher:async()=>{posts++;return {ok:true,status:200}},verifyReceipt:async()=>null};
+ assert.equal((await executeReply(args)).status,"uncertain");await executeReply(args);assert.equal(posts,1);
+});
 test("conversation sends use opaque ID, idempotency header, exact receipt and no tags",async()=>{const r=await sendOnce({event:{...event,subjectId:"c/a",channel:"dm"},action:"conversation-reply",message:"test",key,attempt:"attempt",fetcher:async(url,opts)=>{assert.ok(url.endsWith("/v2/messages"));assert.equal(opts.headers["Idempotency-Key"],"attempt");assert.deepEqual(JSON.parse(opts.body),{conversationId:"c/a",message:"test"});return {ok:true,status:200,json:async()=>({conversationId:"c/a",messageId:"m"})};}});assert.equal(r.status,"receipt-candidate");});
 test("wrong comment or platform receipt cannot authorize ack",async()=>{const f=fixture();const r=await executeReply({...f.args,fetcher:async()=>({ok:true,status:201,json:async()=>({messageId:"x",platform:"facebook"})})});assert.equal(r.status,"uncertain");assert.equal(r.publicStatus,"not-attempted");});
 test("HMAC scopes bind same event and differ per action and account",async()=>{const a=await eventIdentity(event,"comment-private",secret),b=await eventIdentity(event,"comment-public",secret),c=await eventIdentity({...event,accountId:"other"},"comment-public",secret);assert.equal(a.scope,b.scope);assert.notEqual(a.id,b.id);assert.notEqual(c.scope,b.scope);});

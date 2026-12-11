@@ -7,7 +7,8 @@ const uncertain=()=>({status:"uncertain",verified:false});
 const scope=(x,e)=>x?.accountId===e.accountId&&x.platform===e.platform;
 const date=x=>typeof x==="string"?Date.parse(x):NaN;
 export async function verifyV2Receipt({event,action,receiptId,message,key,attemptStartedAt,now=Date.now(),fetcher=fetch,recipientId,conversationId}={}){
-  if(!event||![event.accountId,event.subjectId,event.eventId,receiptId].every(id)||typeof message!=="string"||!message.trim()||typeof key!=="string"||!key.trim()||!Number.isSafeInteger(attemptStartedAt)||!Number.isSafeInteger(now)||now<attemptStartedAt||now-attemptStartedAt>15*60000)return uncertain();
+  const unidentified=receiptId===undefined&&action==="comment-public"&&event?.channel==="comment"&&["tiktok","youtube"].includes(event.platform);
+  if(!event||![event.accountId,event.subjectId,event.eventId].every(id)||(!unidentified&&!id(receiptId))||typeof message!=="string"||!message.trim()||typeof key!=="string"||!key.trim()||!Number.isSafeInteger(attemptStartedAt)||!Number.isSafeInteger(now)||now<attemptStartedAt||now-attemptStartedAt>15*60000)return uncertain();
   const recent=t=>Number.isFinite(date(t))&&date(t)>=attemptStartedAt-5000&&date(t)<=now+5000;
   let requests=0;
   async function get(path,q={}){
@@ -38,6 +39,38 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
     return null; // bounded incomplete coverage never proves success
   }
   try{
+    if(unidentified){
+      if(!matchesCommentId(event.providerCommentId,event))return uncertain();
+      // V1 acknowledgement can lack a reply ID; prove the exact nested owner
+      // reply from a separately authenticated full post read. Never POST here.
+      let cursor,rows=[],seen=new Set(),cursors=new Set();
+      const path="/v1/inbox/comments/"+encodeURIComponent(event.subjectId);
+      for(let i=0;i<3;i++){
+        const u=new URL("https://api.zernio.com"+path);
+        u.searchParams.set("accountId",event.accountId);u.searchParams.set("limit","50");
+        if(cursor)u.searchParams.set("cursor",cursor);
+        const res=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});
+        if(!res.ok)return uncertain();
+        const d=await res.json(),p=d.pagination;
+        if(d.meta?.accountId!==event.accountId||d.meta?.postId!==event.subjectId||d.meta?.platform!==event.platform||d.meta?.adId||!Array.isArray(d.comments)||d.comments.length>50||typeof p?.hasMore!=="boolean")return uncertain();
+        for(const row of d.comments){
+          if(!id(row.id)||seen.has(row.id)||row.platform!==event.platform)return uncertain();
+          seen.add(row.id);rows.push(row);
+        }
+        if(p.hasMore===false){
+          const parents=rows.filter(x=>x.id===event.eventId);
+          if(parents.length!==1)return uncertain();
+          const parent=parents[0];
+          if(!Array.isArray(parent.replies)||!Number.isSafeInteger(parent.replyCount)||parent.replyCount<parent.replies.length)return uncertain();
+          const matches=parent.replies.filter(x=>id(x.id)&&x.id!==event.eventId&&x.from?.isOwner===true&&x.isHidden!==true&&(!x.platform||x.platform===event.platform)&&x.message===message&&recent(x.createdTime));
+          if(matches.length!==1||new Set(parent.replies.map(x=>x.id)).size!==parent.replies.length)return uncertain();
+          const actual=[event.accountId,event.subjectId,matches[0].id].map(encodeURIComponent).join(":");
+          return {status:"verified-sent",verified:true,event,action,receiptId:actual};
+        }
+        cursor=p.cursor;if(!id(cursor)||cursors.has(cursor))return uncertain();cursors.add(cursor);
+      }
+      return uncertain();
+    }
     let found;
     if(action==="comment-public"&&event.channel==="comment"&&matchesCommentId(event.providerCommentId,event)){
       // Parent query and composite reply ID both bind the exact account/post/comment.

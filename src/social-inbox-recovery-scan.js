@@ -67,7 +67,10 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
     if(recentStop(t)&&x.from?.isOwner===false&&valid(x.from.id)&&x.isHidden===false&&isSocialOptout(x.message)){await optedOut(x.from.id);continue;}
     if(!Number.isFinite(t)||x.from?.isOwner===true||x.isHidden!==false||x.canReply!==true||x.parentId)continue;
     if(Array.isArray(x.replies)&&x.replies.some(r=>r.from?.isOwner===true)){out.answered++;continue;}
-    if(x.from?.isOwner!==false||!valid(x.from?.id)||!Number.isSafeInteger(x.replyCount)||!Array.isArray(x.replies)||x.replyCount!==x.replies.length||x.replies.some(r=>r.from?.isOwner!==false)||typeof x.message!=="string"||!x.message.trim()){out.unknown++;continue;}
+    if(x.from?.isOwner!==false||!valid(x.from?.id)||!Number.isSafeInteger(x.replyCount)||typeof x.message!=="string"||!x.message.trim()){out.unknown++;continue;}
+    const incomplete=!Array.isArray(x.replies)||x.replyCount!==x.replies.length||x.replies.some(r=>r.from?.isOwner!==false);
+    if(incomplete&&!["tiktok","youtube"].includes(route.platform)){out.unknown++;continue;}
+    // The exact reader still has to prove the complete reply history before a write.
     await queue({kind:"comment",subjectId:parent.id,eventId:x.platformCommentId},t);
    }
    if(c.pagination.hasMore){await advance({parent:s.parent,child:c.pagination.nextCursor,subject:parent.id,steps:s.steps+1});return {...out,status:"scan-progress"};}

@@ -32,19 +32,25 @@ function matchesReplyId(id,event){
 export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}={}){
   if(![event?.accountId,event?.subjectId,event?.eventId].every(validId)||!validMessage(message)||typeof key!=="string"||!key.trim()||!validId(attempt))return {status:"uncertain"};
   const {subjectId,platform,channel}=event;
-  let path,body,status;
+  let path,body,status,version="v2";
   if(channel==="comment"&&matchesCommentId(event.providerCommentId,event)){
     const id=encodeURIComponent(event.providerCommentId);
     if(action==="comment-private"&&meta.has(platform)){path="/comments/"+id+"/private-replies";body={text:message};status=201;}
-    else if(action==="comment-public"&&publicPlatforms.has(platform)){path="/comments/"+id+"/replies";body={text:message};status=201;}
+    else if(action==="comment-public"&&["tiktok","youtube"].includes(platform)){
+      // Select the live-tested V1 write route before the only POST.
+      // Never switch endpoints after an uncertain write.
+      version="v1";path="/inbox/comments/"+encodeURIComponent(subjectId);
+      body={accountId:event.accountId,commentId:event.eventId,message};status=200;
+    }else if(action==="comment-public"&&publicPlatforms.has(platform)){path="/comments/"+id+"/replies";body={text:message};status=201;}
   }else if(channel==="dm"&&["conversation-reply","conversation-reminder"].includes(action)&&meta.has(platform)){
     path="/messages";body={conversationId:subjectId,message};status=200;
   }
   if(!path)return {status:"uncertain"};
   const headers={Authorization:"Bearer "+key,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":attempt};
   try{
-    const r=await fetcher("https://api.zernio.com/v2"+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
+    const r=await fetcher("https://api.zernio.com/"+version+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
     if(!r.ok||r.status!==status)return {status:"uncertain",rateLimited:r.status===429};
+    if(version==="v1")return {status:"receipt-unidentified"};
     const d=await r.json();
     if(action==="comment-private"&&d.platform===platform&&validId(d.messageId))return {status:"receipt-candidate",receiptId:d.messageId};
     if(action==="comment-public"&&d.platform===platform&&d.isReply===true&&matchesReplyId(d.id,event)&&validId(d.platformCommentId)&&matchesCommentId(d.id,{...event,eventId:d.platformCommentId}))return {status:"receipt-candidate",receiptId:d.id};
@@ -85,15 +91,17 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
     const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});
     let evidence=null;
-    if(sent.status==="receipt-candidate"){
+    if(["receipt-candidate","receipt-unidentified"].includes(sent.status)){
       try{evidence=await verifyReceipt({event,action,receiptId:sent.receiptId,message,attemptStartedAt});}catch{}
     }
-    const ok=evidence?.verified===true&&evidence.status==="verified-sent"&&evidence.receiptId===sent.receiptId&&sameEvent(evidence.event)&&evidence.action===action;
+    const confirmedId=evidence?.receiptId;
+    const unidentified=sent.status==="receipt-unidentified"&&action==="comment-public"&&["tiktok","youtube"].includes(event.platform);
+    const ok=evidence?.verified===true&&evidence.status==="verified-sent"&&(unidentified?matchesReplyId(confirmedId,event):confirmedId===sent.receiptId)&&sameEvent(evidence.event)&&evidence.action===action;
     const status=ok?"verified-sent":"uncertain";
-    const receiptDigest=ok?await digest(secret,["receipt",event.accountId,action,sent.receiptId]):undefined;
+    const receiptDigest=ok?await digest(secret,["receipt",event.accountId,action,confirmedId]):undefined;
     const settled=await store.settle({id:ids.id,attempt:r.attempt,status,verified:ok,receiptDigest});
     if(settled.status!==status)return {status:"uncertain"};
-    return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:sent.receiptId}:{})};
+    return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:confirmedId}:{})};
   }
   if(plan.action==="recover-private-ack"){
     if(event.channel!=="comment"||!meta.has(event.platform))return blocked("invalid-recovery");
