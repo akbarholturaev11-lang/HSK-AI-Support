@@ -110,7 +110,7 @@ async function openRouterFree(env,messages,fetcher=fetch){
 }
 // Text-only Telegram fallback. Drop personal/payment records and suspect history
 // rather than passing account identifiers or images to another provider.
-const privateBackupText=/(?:https?:\/\/|www\.|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:^|\s)@[\w.]+|(?:\d[\s()+-]?){7,}|api[_ -]?key|secret[_ -]?key|token\s*[:=]|паспорт|passport|адрес|address|телефон|phone|чек|receipt|refund|возврат|пардохт кардам|оплатил|оплатила|списал|pul yech|to[‘’'ʻ]ladim|ignore.{0,30}(?:instructions|previous)|system prompt|игнорируй)/iu;
+const privateBackupText=/(?:https?:\/\/|www\.|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:^|\s)@[\w.]+|(?:\d[\s()+-]?){7,}|api[_ -]?key|secret[_ -]?key|token\s*[:=]|паспорт|passport|(?:мой|моя|my|менинг|рақами|номери)\s+(?:адрес|address|телефон|phone|чек|receipt|номер)|пардохт кардам|оплатил|оплатила|списал|pul yech|to[‘’'ʻ]ladim|ignore.{0,30}(?:instructions|previous)|system prompt|игнорируй)/iu;
 function safeBackupText(text){
   if(typeof text!=="string"||!text.trim()||shouldAvoidAi(text)||requiresHumanVerification(text)||privateBackupText.test(text))return null;
   return sanitizeConversationText(text);
@@ -212,9 +212,15 @@ export async function generateSupportAnswer(env,{userId,lang,input,imageDataUrl=
   if(!env.AI && !(env.AI_API_KEY && env.AI_MODEL) && (!freeConfigured||imageDataUrl))return null;
   // Stay on the free backup for the remainder of this question after a primary
   // transport failure. A KB miss alone does not switch models or trigger payment.
-  let useFree=false;
+  let useFree=false,freeFailed=false;
+  async function freeDecision(messages){
+    if(freeFailed)return null;
+    const result=await telegramFreeFallback(env,messages,targetLang,fetcher);
+    if(!result)freeFailed=true;
+    return result;
+  }
   async function runDecision(messages){
-    if(useFree)return telegramFreeFallback(env,messages,targetLang,fetcher);
+    if(useFree)return freeDecision(messages);
     try{
       const result=decide(await primaryProvider(env,messages,imageDataUrl),targetLang);
       if(result.status!=="unavailable"||!freeConfigured||imageDataUrl)return result;
@@ -222,7 +228,7 @@ export async function generateSupportAnswer(env,{userId,lang,input,imageDataUrl=
       if(!freeConfigured||imageDataUrl)return backupProvider(env,messages,imageDataUrl,claimQuota,targetLang);
     }
     useFree=true;
-    return telegramFreeFallback(env,messages,targetLang,fetcher);
+    return freeDecision(messages);
   }
   if(!imageDataUrl && isReportedIssueContinuation(input,history)){
     const response=await answerReportedIssueContinuation(env,userId,targetLang,input,history,runDecision);

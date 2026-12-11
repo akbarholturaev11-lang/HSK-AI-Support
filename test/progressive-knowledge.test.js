@@ -180,3 +180,9 @@ test("healthy Telegram primary never invokes OpenRouter",async()=>{
  assert.equal(await generateSupportAnswer(x.env,{userId:17,lang:"ru",input:"Какие уроки?",claimQuota:x.claimQuota,fetcher:async()=>{calls++;throw Error("unexpected")}}),"В приложении есть уроки.");
  assert.equal(calls,0);assert.equal(x.models.length,1);
 });
+
+test("ordinary phone-installation questions are not mistaken for private contact details",async()=>{
+ const x=fixture(["general"],async()=>{throw Error("quota")});x.env.OPENROUTER_API_KEY="test-secret";let calls=0;
+ const result=await generateSupportAnswer(x.env,{userId:17,lang:"ru",input:"Как установить приложение на телефон?",claimQuota:x.claimQuota,fetcher:async()=>{calls++;return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({action:"answer",answer:"Откройте страницу загрузки на телефоне."})}}]})}}});
+ assert.equal(calls,1);assert.match(result,/Откройте страницу загрузки/);
+});
