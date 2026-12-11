@@ -14,24 +14,26 @@ const locator={kind:"comment",subjectId:"post",eventId:"comment"},cid="conv",rec
 const gates={enabled:true,accountVerified:true,nativeOverlapCleared:true,freshCandidate:true,writePermissionVerified:true,afterCutover:true,otherSendersCoordinated:true,publicBudgetVerified:true};
 const page=(data,extra={})=>({data,pagination:{hasMore:false,nextCursor:null},...extra});
 const reply=(d,status=200)=>({ok:true,status,json:async()=>d});
-function fixture(text="HSK"){
+function fixture(text="HSK",platform="instagram"){
+  const route=platform==="instagram"?ROUTES.find(r=>r.platform==="instagram"&&r.group==="ru-primary"):ROUTES.find(r=>r.platform==="facebook"&&r.language==="ru");
+  const event={accountId:route.accountId,platform,language:"ru",channel:"comment",subjectId:"post",eventId:"comment",providerCommentId:route.accountId+":post:comment"};
   const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","008_social_inbox_human.sql","010_social_inbox_account_control.sql","011_social_inbox_ack_recovery.sql","014_social_inbox_policy.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));db.exec("UPDATE social_inbox_control SET paused=0");db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?)").run(route.accountId,now);
   const DB={prepare(q){return {bind(...a){return {async run(){const before=db.prepare("SELECT total_changes() n").get().n;db.prepare(q).run(...a);return {success:true,meta:{changes:db.prepare("SELECT total_changes() n").get().n-before}}},async first(){return db.prepare(q).get(...a)}}}}}};
   const env={DB,SOCIAL_INBOX_EXECUTION_ENABLED:"true",SOCIAL_INBOX_EXACT_READ_ENABLED:"true",SOCIAL_INBOX_HUMAN_CONTROL_ENABLED:"true",SOCIAL_INBOX_EVENT_HMAC_SECRET:secret};
   const writes=[],outgoing=[];
-  const parent={id:event.providerCommentId,platformCommentId:"comment",platform:"instagram",message:text,createdTime:at,from:{id:recipientId,isOwner:false},isHidden:false,canReply:true,replyCount:0,replies:[]};
+  const parent={id:event.providerCommentId,platformCommentId:"comment",platform,message:text,createdTime:at,from:{id:recipientId,isOwner:false},isHidden:false,canReply:true,replyCount:0,replies:[]};
   const fetcher=async(u,o)=>{
     const url=new URL(u);
     if(o.method==="POST"){
       const body=JSON.parse(o.body);writes.push({url:url.pathname,body});
-      if(url.pathname.endsWith("/private-replies")){outgoing.push({id:"dm",accountId:route.accountId,platform:"instagram",conversationId:cid,direction:"outgoing",message:body.text,createdAt:new Date(now).toISOString(),deliveryStatus:"sent"});return reply({messageId:"dm",platform:"instagram"},201);}
-      return reply({id:route.accountId+":post:r",platformCommentId:"r",platform:"instagram",isReply:true},201);
+      if(url.pathname.endsWith("/private-replies")){outgoing.push({id:"dm",accountId:route.accountId,platform,conversationId:cid,direction:"outgoing",message:body.text,createdAt:new Date(now).toISOString(),deliveryStatus:"sent"});return reply({messageId:"dm",platform},201);}
+      return reply({id:route.accountId+":post:r",platformCommentId:"r",platform,isReply:true},201);
     }
     if(url.pathname.endsWith("/messages"))return reply(page(outgoing,{sortApplied:"sent-desc"}));
-    if(url.pathname.endsWith("/conversations"))return reply(page([{id:cid,accountId:route.accountId,platform:"instagram",participantId:recipientId,status:"active"}],{meta:{accountsQueried:1,accountsFailed:0,failedAccounts:[]}}));
-    if(url.pathname.endsWith("/"+cid))return reply({id:cid,accountId:route.accountId,platform:"instagram",participantId:recipientId,status:"active"});
-    if(url.searchParams.has("parentCommentId"))return reply(page([{id:route.accountId+":post:r",platform:"instagram",platformCommentId:"r",parentId:"comment",from:{isOwner:true},isHidden:false,message:writes.at(-1).body.text,createdTime:new Date(now).toISOString()}],{meta:{platform:"instagram",postId:"post"},parentComment:{id:event.providerCommentId}}));
-    return reply(page([parent],{meta:{platform:"instagram",postId:"post"}}));
+    if(url.pathname.endsWith("/conversations"))return reply(page([{id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"}],{meta:{accountsQueried:1,accountsFailed:0,failedAccounts:[]}}));
+    if(url.pathname.endsWith("/"+cid))return reply({id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"});
+    if(url.searchParams.has("parentCommentId"))return reply(page([{id:route.accountId+":post:r",platform,platformCommentId:"r",parentId:"comment",from:{isOwner:true},isHidden:false,message:writes.at(-1).body.text,createdTime:new Date(now).toISOString()}],{meta:{platform,postId:"post"},parentComment:{id:event.providerCommentId}}));
+    return reply(page([parent],{meta:{platform,postId:"post"}}));
   };
   const policy=async c=>({event:c.event,recipientId:c.recipientId,checkedAt:now,optedOut:false,gates,usage:{verified:true,complete:true,month:"2026-12",sent:0,checkedAt:new Date(now).toISOString()},link:"https://hskai.app/download",eligiblePrivateReply:true,conversationVerified:true,conversationId:cid});
   const initial=()=>readExact({route,locator,key,now,fetcher,observeHuman:true});
@@ -143,4 +145,28 @@ test("ordinary product questions on public-only platforms receive the actual app
    const plan=planSupportDraft({draft,platform,channel:"comment",text:"Какие уроки в приложении?",eligiblePrivateReply:false});
    assert.equal(plan.action,"public-draft");assert.equal(plan.message,draft.answer);
  }
+});
+
+test("Facebook private failure falls back once to public without claiming delivery",async()=>{
+ const f=fixture("HSK","facebook"),initial=await f.initial();assert.equal(initial.status,"exact-candidate");
+ let privatePosts=0;
+ const fetcher=async(u,o)=>{if(o.method==="POST"&&String(u).endsWith("/private-replies")){privatePosts++;return {ok:false,status:400};}return f.args.fetcher(u,o);};
+ const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
+ assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"verified-sent");assert.equal(privatePosts,1);assert.equal(f.writes.length,1);assert.match(f.writes[0].url,/\/replies$/);assert.doesNotMatch(f.writes[0].body.text,/Ответили|отправили/i);
+ await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(privatePosts,1);assert.equal(f.writes.length,1);
+});
+test("Facebook public fallback remains blocked by rate limit or fresh opt-out",async()=>{
+ for(const limited of [true,false]){
+ const f=fixture("HSK","facebook"),initial=await f.initial();
+ const fetcher=async(u,o)=>o.method==="POST"&&String(u).endsWith("/private-replies")?{ok:false,status:limited?429:400}:f.args.fetcher(u,o);
+ const readPolicy=async(c,o)=>({...await f.args.readPolicy(c,o),optedOut:!limited&&o.action==="comment-public"});
+ const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher,readPolicy});
+ assert.equal(r.privateStatus,"uncertain");assert.notEqual(r.publicStatus,"verified-sent");assert.equal(f.writes.length,0);
+ }
+});
+test("Facebook public fallback uses the safe answer, never private support details",()=>{
+ const draft={status:"ai-draft",language:"ru",answer:"В приложении есть уроки."},base={draft,text:"Какие уроки в приложении?",platform:"facebook",channel:"comment",eligiblePrivateReply:true};
+ assert.equal(planSupportDraft(base).publicFallback,draft.answer);
+ assert.notEqual(planSupportDraft({...base,draft:{...draft,operatorNotification:{category:"private-payment-account"}}}).publicFallback,draft.answer);
+ assert.notEqual(planSupportDraft({...base,platform:"instagram"}).publicFallback,draft.answer);
 });

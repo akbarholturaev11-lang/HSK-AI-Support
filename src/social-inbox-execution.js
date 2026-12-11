@@ -96,7 +96,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       return verifyV2Receipt({...args,key,fetcher:trackedFetch,recipientId:context.recipientId,conversationId,now:clock()});
     };
     const recipientKey=await recipientPolicyKey(event,context.recipientId,secret);
-    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:()=>privateReceiptPolicyValid&&retryMs===0});
+    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:priv=>retryMs===0&&(privateReceiptPolicyValid||(event.platform==="facebook"&&priv.accepted===false))});
     // Requeue only an independently verified private send with no public reservation.
     const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";

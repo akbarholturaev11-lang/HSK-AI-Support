@@ -128,7 +128,7 @@ export function planSupportDraft({draft,text,platform,channel,eligiblePrivateRep
   if(intent==="skip")return {action:"skip"};
   if(channel==="dm")return eligibleConversation?{intent,action:"dm-draft",message}:{action:"review"};
   const appRelated=productIntent.has(intent)||!!draft.operatorNotification;
-  if(appRelated&&metaPlatforms.has(platform)&&eligiblePrivateReply)return {intent,action:"private-then-public-draft",privateMessage:message,publicAfterVerifiedPrivate:copy.ack,publicFallback:copy.fallback};
+  if(appRelated&&metaPlatforms.has(platform)&&eligiblePrivateReply)return {intent,action:"private-then-public-draft",privateMessage:message,publicAfterVerifiedPrivate:copy.ack,publicFallback:platform==="facebook"&&!draft.operatorNotification?message:copy.fallback};
   // Do not post account/payment/technical-case details publicly when private delivery is unavailable.
   if(draft.operatorNotification)return {intent,action:"public-draft",message:copy.fallback};
   // Normal public questions deserve the actual approved answer, not a generic link.

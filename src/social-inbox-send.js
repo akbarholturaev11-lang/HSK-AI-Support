@@ -106,7 +106,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
       // A scoped provider acceptance without independent delivery proof is not
       // grounds for "DM sent". A neutral public reply is a different, deduped
       // action, with fresh policy and no additional private send.
-      if(priv.status==="uncertain"&&priv.accepted&&!priv.rateLimited&&canPublicFallback()&&validMessage(plan.publicFallback)){
+      if(priv.status==="uncertain"&&(priv.accepted||event.platform==="facebook")&&!priv.rateLimited&&canPublicFallback(priv)&&validMessage(plan.publicFallback)){
         const pub=await step("comment-public",plan.publicFallback,"ordinary-public",priv);
         return {status:pub.status,privateStatus:priv.status,publicStatus:pub.status,warning:priv.warning===true,rateLimited:pub.rateLimited===true};
       }
