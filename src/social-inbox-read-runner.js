@@ -2,7 +2,7 @@ import {observeFeedback,finishFeedback} from "./social-inbox-feedback.js";
 import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
 import {notifySocialOperator,notifySocialUsageWarning} from "./social-inbox-operator.js";
 import {createDraftCache} from "./social-inbox-draft-cache.js";
-import {persistSocialOptout,recipientPolicyKey} from "./social-inbox-policy.js";
+import {persistSocialOptout,recipientPolicyKey,pilotEventAllowed} from "./social-inbox-policy.js";
 import {executeExactCandidate} from "./social-inbox-execution.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
@@ -49,7 +49,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       const state=Number.isSafeInteger(result.humanAt)?await control.observeHuman(thread,result.humanAt):await control.state(thread);
       if(state.paused&&result.status==="exact-candidate"){result={...result,status:"human-paused",candidate:0,context:undefined};}
     }
-    if(item&&locator&&result.status==="exact-candidate"){
+    if(item&&locator&&result.status==="exact-candidate"&&await pilotEventAllowed(env,result.context,clock())){
       // Both the event claim and credential-group lock must still be owned.
       const leaseActive=async()=>{
         const at=clock();
