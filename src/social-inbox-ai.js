@@ -125,7 +125,9 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
       if((await control.state(thread)).paused)return blocked("human-paused");
     }catch{return blocked("human-control-unavailable");}
   }
-  const lang=detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
+  // "Рахмат" is shared informal Tajik/Uzbek. Keep the account locale for
+  // ambiguous one-word acknowledgements instead of guessing the wrong script.
+  const lang=/^(?:рахмат|rahmat|raxmat|салом|salom)[\s!?.…]*$/iu.test(text.trim())?supportLang(event.language):detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
   if(sensitive.test(text))return blocked("unsafe-input");
   const conversational=conversationalFallback(text,lang);
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
