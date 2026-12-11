@@ -4,7 +4,7 @@ import {sanitizeConversationText,CONTEXT_MESSAGES} from "./conversation.js";
 // Staged draft-only adapter. Shared Support AI, R2 and language detection; no social sends.
 import {generateSocialSupportDraft} from "./ai.js";
 import {detectReplyLanguage,isObviouslyWrongLanguage,conversationalFallback,isConversationalTurn} from "./language.js";
-import {rankKnowledgeTopics,readKnowledgeTopics,knowledgeEvidenceFacts,KNOWLEDGE_TOPICS} from "./knowledge.js";
+import {createKnowledgeSearch,readKnowledgeTopics,knowledgeEvidenceFacts} from "./knowledge.js";
 import {classify,planReply} from "./social-inbox-intent.js";
 import {eventIdentity} from "./social-inbox-send.js";
 import {isApprovedLinkResponse} from "./links.js";
@@ -143,32 +143,41 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
       if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateRecord.test(m.content)||requiresHumanVerification(m.content))return [];
       const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
     }):[];
-    const topics=rankKnowledgeTopics(text,history,KNOWLEDGE_TOPICS).slice(0,3);
-    const records=await readKnowledgeTopics(env,topics);
-    const facts=knowledgeEvidenceFacts(records,5000);
-    if(!facts.length)aiFailure=safeFallback(language,"unknown","knowledge-unavailable");
-    else{
+    const search=await createKnowledgeSearch(env,text,history);
+    let requested=[],round=0,usePrimary=primary;
+    aiFailure=safeFallback(language,"unknown","knowledge-unavailable");
+    for(let page=await search.next();page;page=await search.next(requested)){
+      const {records,remaining}=page;
+      const facts=knowledgeEvidenceFacts(records);
+      if(!facts.length)continue;
       let attempt;
-      try{attempt=(await eventIdentity(event,"social-ai-draft",secret)).id;}catch{return blocked("identity-unverified");}
-      let reserved=false,primaryReserved=false;
-      if(primary){
+      try{attempt=(await eventIdentity(event,round===0?"social-ai-draft":"social-ai-draft-"+round,secret)).id;}catch{return blocked("identity-unverified");}
+      // Preserve the old measured Cloudflare allowance for each call. The
+      // confirmed free plan and the free-only router use their own quotas.
+      let primaryReserved=false,reserved=false;
+      if(usePrimary){
         primaryReserved=ownerFree?await reserveFreeEvent(env.DB,attempt,now):await reserveSocialAi(env.DB,{id:attempt,now,proof});
         reserved=primaryReserved;
       }
-      // Free backup remains available if the primary budget is unavailable.
       if(!reserved&&backup)reserved=await reserveFreeEvent(env.DB,attempt,now);
-      if(!reserved)aiFailure=safeFallback(language,"temporary","budget-or-duplicate");
-      else{
-        const opts={lang,input:text,facts,history,fetcher};
-        let answer=primaryReserved?await generateSocialSupportDraft(env,opts):null;
-        const valid=x=>aiAnswerSafe(x)&&!isObviouslyWrongLanguage(lang,x);
-        if(!valid(answer)&&backup){
-          const cleaned=sanitizeConversationText(text);
-          if(cleaned&&!privateRecord.test(text))answer=await generateSocialSupportDraft(env,{...opts,input:cleaned,provider:"openrouter"});
+      if(!reserved){aiFailure=safeFallback(language,"temporary","budget-or-duplicate");break;}
+      round++;
+      const opts={lang,input:text,facts,history,remainingTopics:remaining,fetcher};
+      const valid=o=>o?.status==="answer"&&aiAnswerSafe(o.answer)&&!isObviouslyWrongLanguage(lang,o.answer);
+      const gap=o=>["no_knowledge","search_more"].includes(o?.status);
+      // Do not increase the old metered provider's per-call input bound.
+      let outcome=primaryReserved?await generateSocialSupportDraft(env,{...opts,facts:ownerFree?facts:knowledgeEvidenceFacts(records,5000)}):null;
+      if(!valid(outcome)&&!gap(outcome)&&backup){
+        const cleaned=sanitizeConversationText(text);
+        if(cleaned&&!privateRecord.test(text)){
+          outcome=await generateSocialSupportDraft(env,{...opts,input:cleaned,provider:"openrouter"});
+          usePrimary=false;
         }
-        if(valid(answer))return {status:"ai-draft",language,answer};
-        aiFailure=safeFallback(language,"unknown","answer-unverified");
       }
+      if(valid(outcome))return {status:"ai-draft",language,answer:outcome.answer};
+      aiFailure=safeFallback(language,"unknown","answer-unverified");
+      if(!gap(outcome)||!remaining.length)break;
+      requested=outcome.status==="search_more"?outcome.topics??[]:[];
     }
   }
   // Only use deterministic replies if inference is unavailable or fails.

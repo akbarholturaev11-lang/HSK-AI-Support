@@ -238,3 +238,26 @@ export function knowledgeEvidenceFacts(records,maxChars=90000) {
   }
   return out;
 }
+
+// One progressive knowledge search for Telegram Support and Social Inbox.
+// The first pass is small; only a genuine evidence gap expands the search.
+// The final pass reads every remaining approved topic, including new R2 files.
+export async function createKnowledgeSearch(env,input,history=[]){
+  const catalogue=await discoverKnowledgeTopics(env);
+  const order=rankKnowledgeTopics(input,history,catalogue.topics);
+  const first=Math.min(3,Math.max(1,selectContextualKnowledgeTopics(input,history).length));
+  const checked=new Set(),records=[];
+  let round=0;
+  return {
+    async next(requested=[]){
+      const unread=order.filter(topic=>!checked.has(topic));
+      if(!unread.length||round>=4)return null;
+      const topics=round===0?unread.slice(0,first):round===3?unread:
+        [...new Set([...requested.filter(topic=>unread.includes(topic)),...unread])].slice(0,2);
+      round++;
+      for(const topic of topics)checked.add(topic);
+      records.push(...await readKnowledgeTopics(env,topics));
+      return {records:[...records],remaining:order.filter(topic=>!checked.has(topic))};
+    }
+  };
+}

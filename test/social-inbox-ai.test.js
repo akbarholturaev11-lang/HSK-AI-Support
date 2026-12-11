@@ -86,3 +86,23 @@ test("configured provider failure does not send generic boilerplate even for tec
  const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,channel:"dm"},text},proof:undefined,fetcher:async()=>({ok:false,status:429}),eligibleConversation:true}));
  assert.equal(r.status,"review");assert.equal(r.answer,undefined);
 });
+
+test("Social shares progressive R2 discovery: later and new topics, full facts, only when needed",async()=>{
+ const f=fixture();f.env.OPENROUTER_API_KEY="test-secret";
+ const topics=["general","payments","subscriptions","accounts","android","pwa","telegram","new_course"];
+ const reads=[],prompts=[];
+ f.env.KB.list=async()=>({objects:[...topics.map(t=>({key:"knowledge/"+t+".json"})),{key:"knowledge/private.json"},{key:"knowledge/backup/old.json"}],truncated:false});
+ f.env.KB.get=async(path)=>{const topic=path.split("/")[1].replace(".json","");reads.push(topic);return {json:async()=>({topic,source_commit:"a".repeat(40),facts:Array.from({length:24},(_,i)=>topic+" fact "+i+" "+"x".repeat(300))})}};
+ const fetcher=async(url,o)=>{const body=JSON.parse(o.body);prompts.push(body.messages[0].content);const final=prompts.length===4;return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(final?{action:"answer",answer:"В приложении есть новые уроки."}:{action:"search_more",topics:prompts.length===1?["telegram"]:[]})}}]})}};
+ const r=await draftSocialReply(f.env,args("Какие уроки?",{proof:undefined,fetcher}));
+ assert.equal(r.status,"ai-draft");assert.equal(prompts.length,4);assert.deepEqual(new Set(reads),new Set(topics));assert.equal(reads.length,topics.length);
+ assert.ok(prompts.at(-1).includes("new_course fact 23"));assert.ok(prompts.at(-1).length>5000);assert.ok(prompts[1].includes("telegram fact 0"));
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_ai_attempts").get().n,4);
+ await draftSocialReply(f.env,args("Какие уроки?",{proof:undefined,fetcher}));assert.equal(prompts.length,4);
+});
+test("progressive search stops after the first valid answer",async()=>{
+ const f=fixture();f.env.OPENROUTER_API_KEY="test-secret";let reads=0,calls=0;
+ f.env.KB.get=async path=>{reads++;return {json:async()=>({topic:path.split("/")[1].replace(".json",""),source_commit:"a".repeat(40),facts:["Verified product fact."]})}};
+ const fetcher=async()=>{calls++;return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({action:"answer",answer:"В приложении есть уроки HSK."})}}]})}};
+ assert.equal((await draftSocialReply(f.env,args("Какие уроки?",{proof:undefined,fetcher}))).status,"ai-draft");assert.equal(calls,1);assert.ok(reads<=3);
+});
