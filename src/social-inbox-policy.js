@@ -26,6 +26,20 @@ export async function recipientPolicyKey(event,recipientId,secret){
  if(!id(recipientId))throw Error("recipient");
  return (await eventIdentity({accountId:event.accountId,subjectId:"recipient-optout",eventId:recipientId},"recipient-policy",secret)).id;
 }
+// Optional one-event pilot restriction. It only narrows normal policy; it never
+// grants a permission, bypasses opt-out/quota, or activates a sender.
+export async function pilotEventAllowed(env,context,now=Date.now()){
+ if(env?.SOCIAL_INBOX_PILOT_ONLY===undefined||env.SOCIAL_INBOX_PILOT_ONLY==="false")return true;
+ if(env.SOCIAL_INBOX_PILOT_ONLY!=="true")return false;
+ const e=context?.event,until=Number(env.SOCIAL_INBOX_PILOT_UNTIL),target=env.SOCIAL_INBOX_PILOT_EVENT_KEY;
+ if(e?.accountId!=="6a411e989d9472faae10a430"||e.platform!=="instagram"||e.channel!=="dm"||
+    typeof context.text!=="string"||context.text.trim().toLowerCase()!=="hsk"||
+    !Number.isSafeInteger(now)||!Number.isSafeInteger(until)||until<=now||until-now>15*60000||
+    !Number.isSafeInteger(context.occurredAt)||context.occurredAt>now||now-context.occurredAt>15*60000||
+    !/^[a-f0-9]{64}$/.test(target??""))return false;
+ try{return (await eventIdentity(e,"pending:dm",env.SOCIAL_INBOX_EVENT_HMAC_SECRET)).id===target;}
+ catch{return false;}
+}
 export function createSocialPolicyReader(env,{clock=Date.now}={}){
  return async function readPolicy(context,{stage,action}={}){
   const event=context?.event;
@@ -33,7 +47,7 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
   if(env?.SOCIAL_INBOX_EXECUTION_ENABLED!=="true"||!routeFor(route?.group,route?.accountId,route?.platform)||!id(context?.recipientId)||!integer(context?.occurredAt)||!["comment","dm"].includes(event?.channel)||!["draft","send","receipt",undefined].includes(stage))return null;
   try{
    const now=clock(),db=env.DB;
-   if(!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||isSocialOptout(context.text))return null;
+   if(!await pilotEventAllowed(env,context,now)||!integer(now)||context.occurredAt>now||now-context.occurredAt>=(event.channel==="dm"?23*3600000:72*3600000)||typeof context.text!=="string"||isSocialOptout(context.text))return null;
    const a=await db.prepare(`SELECT e.*,a.recovery_after_at AS active_cutover FROM social_inbox_release_evidence e
      JOIN social_inbox_account_control a ON a.account_id=e.account_id AND a.paused=0
      JOIN social_inbox_control g ON g.singleton=1 AND g.paused=0 WHERE e.account_id=?`).bind(event.accountId).first();
