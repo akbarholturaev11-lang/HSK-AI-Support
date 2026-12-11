@@ -3,6 +3,7 @@ import {safeSocialHistory,latestHumanAt} from "./social-inbox-human.js";
 import {matchesCommentId} from "./social-inbox-send.js";
 import {classify} from "./social-inbox-intent.js";
 import {isSocialOptout} from "./social-inbox-policy.js";
+import {SOCIAL_DM_QUIET_MS} from "./social-inbox-pending.js";
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=2048&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const time=x=>typeof x==="string"?Date.parse(x):NaN;
 const scoped=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
@@ -81,7 +82,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       if(debounce){
         // Wait for a quiet interval and merge only the consecutive current inbound burst.
         const latest=time(m.createdAt);
-        if(now-latest<15000){out.status="debounce-wait";return out;}
+        if(now-latest<SOCIAL_DM_QUIET_MS){out.status="debounce-wait";out.retryAt=latest+SOCIAL_DM_QUIET_MS;return out;}
         const burst=[];let prior=latest;
         for(const x of sorted){
           const at=time(x.createdAt);

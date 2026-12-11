@@ -2,6 +2,7 @@ import {exactPendingKey} from "./social-inbox-recovery.js";
 import {locatorFromWebhook,sealLocator} from "./social-inbox-locator.js";
 // Staged ingress only: no AI, no external fetch, no send, no Telegram tables.
 import {routeFor,ROUTES} from "./social-inbox-routes.js";
+import {SOCIAL_DM_QUIET_MS} from "./social-inbox-pending.js";
 const encoder=new TextEncoder();
 const MAX_BYTES=65536, MAX_AGE=72*3600000, FUTURE=5*60000;
 const types=new Set(["comment.received","message.received","message.sent"]);
@@ -62,7 +63,7 @@ export async function handleSocialWebhook(req,env,group,{now=Date.now(),onAccept
     // The worker must fetch fresh scoped candidate/history before a future send.
     let id=await eventKey(dedupe,group,p.id);
     let r;
-    const delay=env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"&&p.event==="message.received"?15000:0;
+    const delay=env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"&&env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"&&p.event==="message.received"?SOCIAL_DM_QUIET_MS:0;
     if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true"){
       const loc=locatorFromWebhook(p,route);
       if(!loc)return respond(422);

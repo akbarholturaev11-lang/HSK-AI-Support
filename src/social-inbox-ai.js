@@ -109,7 +109,7 @@ export async function draftSocialReply(env,options={}){
   // is unavailable. Mark for review rather than trapping the user in a loop.
   // Genuine payment/account and technical/price alerts retain their path.
   const generic=["free-budget-unverified","budget-or-duplicate","knowledge-unavailable","answer-unverified"].includes(draft.reason);
-  if(options.context?.event?.channel==="dm"&&generic&&!operatorCategory(options.context?.text,draft.language))return {status:"review",reason:"no-meaningful-answer"};
+  if(generic&&(env?.OPENROUTER_API_KEY||env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true"||options.context?.event?.channel==="dm"))return {status:"review",reason:"no-meaningful-answer"};
   // Independent notification intent, never confirmation of delivery.
   if(["ai-draft","self-service-draft","template"].includes(draft.status)){
     const category=operatorCategory(options.context?.text,draft.language);
@@ -128,7 +128,6 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   const lang=detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
   if(sensitive.test(text))return blocked("unsafe-input");
   const conversational=conversationalFallback(text,lang);
-  if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
   const ownerFree=env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true";
@@ -137,9 +136,9 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   const backup=typeof env?.OPENROUTER_API_KEY==="string"&&!!env.OPENROUTER_API_KEY.trim();
   let aiFailure=null;
   // Keep an exact link keyword deterministic, but normal questions use AI first.
-  if(text.trim().toLowerCase()!=="hsk"&&intent!=="positive"&&env?.SOCIAL_INBOX_AI_DRAFT_ENABLED==="true"&&(primary||backup)&&env.KB?.get){
+  if(text.trim().toLowerCase()!=="hsk"&&env?.SOCIAL_INBOX_AI_DRAFT_ENABLED==="true"&&(primary||backup)&&env.KB?.get){
     const history=event.channel==="dm"&&Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
-      if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateCase.test(m.content))return [];
+      if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateRecord.test(m.content)||requiresHumanVerification(m.content))return [];
       const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
     }):[];
     const topics=rankKnowledgeTopics(text,history,KNOWLEDGE_TOPICS).slice(0,3);
@@ -170,6 +169,8 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
       }
     }
   }
+  // Only use deterministic replies if inference is unavailable or fails.
+  if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   const free=simpleFree.test(text.trim())||(freeQuestion.test(text)&&!objection.test(text)),price=simplePrice.test(text.trim())||intent==="pricing";
   if((productSubject.test(text)||otherLanguage.test(text))&&!privateCase.test(text)&&!objection.test(text)&&!metered){
     const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);

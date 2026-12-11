@@ -1,6 +1,7 @@
 // Bounded private metadata lease. Future worker must re-read provider history; no sends here.
 const valid=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const MAX_ATTEMPTS=5,LEASE_MS=60000;
+export const SOCIAL_DM_QUIET_MS=3000;
 export function createPendingStore(db){
   if(!db?.prepare)throw Error("pending store unavailable");
   return {
