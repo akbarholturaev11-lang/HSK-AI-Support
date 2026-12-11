@@ -5,11 +5,15 @@ const blocked=reason=>({status:"blocked",reason});
 const gatesRequired=["enabled","accountVerified","nativeOverlapCleared","freshCandidate","writePermissionVerified","afterCutover","otherSendersCoordinated"];
 const maxAge=300000;
 function safeError(){return Error("social inbox state unavailable");}
-async function run(db,sql,args){
+async function run(db,sql,args,{countTrigger=false}={}){
   try{
     const r=await db.prepare(sql).bind(...args).run();
-    if(r?.success!==true||![0,1].includes(r.meta?.changes))throw safeError();
-    return r.meta.changes;
+    // D1 meta.changes includes AFTER INSERT trigger writes; SQLite changes()
+    // excludes them. A private reservation touches exactly one event and one
+    // monthly counter. Never relax the check for other statements.
+    const n=r?.meta?.changes;
+    if(r?.success!==true||!(countTrigger?[0,1,2]:[0,1]).includes(n))throw safeError();
+    return n===2?1:n;
   }catch{throw safeError();}
 }
 export function createInboxStore(db,{requireThreadControl=false,requireAccountControl=false,requireRecipientControl=false}={}){
@@ -47,7 +51,7 @@ export function createInboxStore(db,{requireThreadControl=false,requireAccountCo
         ${requireThreadControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_thread_control WHERE thread_key=? AND paused=1)":""}
         ${requireAccountControl?"AND EXISTS(SELECT 1 FROM social_inbox_account_control WHERE account_id=? AND paused=0)":""}
         ${requireRecipientControl?"AND NOT EXISTS(SELECT 1 FROM social_inbox_optout WHERE recipient_key=?)":""}
-        ON CONFLICT DO NOTHING`,[id,scope,action,attempt,month,now,isPublic?1:0,month,sent,expected,scope,expected,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[]),...(requireRecipientControl?[recipientKey]:[])]);
+        ON CONFLICT DO NOTHING`,[id,scope,action,attempt,month,now,isPublic?1:0,month,sent,expected,scope,expected,...(requireThreadControl?[threadKey]:[]),...(requireAccountControl?[accountId]:[]),...(requireRecipientControl?[recipientKey]:[])],{countTrigger:!isPublic});
       if(!n)return blocked("paused-duplicate-budget-or-private-outcome");
       // Read-only warning may lag if unavailable; reservation remains consumed and no blind retry.
       let warning=null;

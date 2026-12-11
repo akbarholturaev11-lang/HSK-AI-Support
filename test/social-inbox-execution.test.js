@@ -16,7 +16,7 @@ const page=(data,extra={})=>({data,pagination:{hasMore:false,nextCursor:null},..
 const reply=(d,status=200)=>({ok:true,status,json:async()=>d});
 function fixture(text="HSK"){
   const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","008_social_inbox_human.sql","010_social_inbox_account_control.sql","011_social_inbox_ack_recovery.sql","014_social_inbox_policy.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));db.exec("UPDATE social_inbox_control SET paused=0");db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?)").run(route.accountId,now);
-  const DB={prepare(q){return {bind(...a){return {async run(){return {success:true,meta:{changes:Number(db.prepare(q).run(...a).changes)}}},async first(){return db.prepare(q).get(...a)}}}}}};
+  const DB={prepare(q){return {bind(...a){return {async run(){const before=db.prepare("SELECT total_changes() n").get().n;db.prepare(q).run(...a);return {success:true,meta:{changes:db.prepare("SELECT total_changes() n").get().n-before}}},async first(){return db.prepare(q).get(...a)}}}}}};
   const env={DB,SOCIAL_INBOX_EXECUTION_ENABLED:"true",SOCIAL_INBOX_EXACT_READ_ENABLED:"true",SOCIAL_INBOX_HUMAN_CONTROL_ENABLED:"true",SOCIAL_INBOX_EVENT_HMAC_SECRET:secret};
   const writes=[],outgoing=[];
   const parent={id:event.providerCommentId,platformCommentId:"comment",platform:"instagram",message:text,createdTime:at,from:{id:recipientId,isOwner:false},isHidden:false,canReply:true,replyCount:0,replies:[]};
