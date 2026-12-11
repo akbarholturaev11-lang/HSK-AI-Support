@@ -22,7 +22,7 @@ const safeFallback=(language,kind,reason)=>({status:"self-service-draft",languag
 // Stable, non-numeric product facts. Never invent a current tariff or individual entitlement.
 const basicPricing={
  ru:{free:"Да, HSK AI можно использовать бесплатно с ограничениями. Для расширенного доступа есть подписка Pro. Актуальные условия и цены можно посмотреть в приложении.",price:"Есть бесплатный доступ с ограничениями и подписка Pro. Актуальная стоимость зависит от выбранного тарифа и отображается в приложении."},
- tg:{free:"Бале, HSK AI-ро бо маҳдудиятҳо ройгон истифода бурдан мумкин аст. Барои дастрасии васеъ обунаи Pro ҳаст. Нарх ва шартҳои ҳозира дар барнома нишон дода мешаванд.",price:"Дастрасии ройгон бо маҳдудиятҳо ва обунаи Pro мавҷуд аст. Нархи ҳозира аз тарофаи интихобшуда вобаста аст ва дар барнома нишон дода мешавад."},
+ tg:{free:"Бале, дарсҳои ройгон ҳам ҳастанд. Барои истифодаи бештар обунаи Pro мавҷуд аст.",price:"Дастрасии ройгон бо маҳдудиятҳо ва обунаи Pro мавҷуд аст. Нархи ҳозира аз тарофаи интихобшуда вобаста аст ва дар барнома нишон дода мешавад."},
  uz:{free:"Ha, HSK AI ilovasidan cheklovlar bilan bepul foydalanish mumkin. Kengaytirilgan imkoniyatlar uchun Pro obunasi bor. Amaldagi narx va shartlar ilovada ko‘rsatiladi.",price:"Cheklangan bepul imkoniyatlar va Pro obunasi mavjud. Amaldagi narx tanlangan tarifga bog‘liq va ilovada ko‘rsatiladi."}
 };
 const simpleFree=/^(?:(?:салом|salom|привет|здравствуйте|hello|hi)[!.,?\s]+)?(?:это\s+)?(?:hsk\s*ai\s+)?(?:бесплатно|бесплатная|бесплатное|бесплатный|платно|ройгон(?:\s+аст)?|бепул(?:\s+ми)?|bepul(?:mi|\s+mi)?|pullikmi|free)(?:\s+ли)?[?!.\s]*$/iu;
@@ -34,8 +34,15 @@ const freeQuestion=/(?:бесплат|ройгон|бепул|bepul|pullikmi)/iu
 const objection=/(?:дорог|дешев|скидк|қимат|гарон|арзон|qimmat|arzon|chegirma|чегирма|почему платн|почему платить)/iu;
 const courseAnswers={
  ru:"Да, можно начать с нуля. В HSK AI есть последовательные курсы HSK 1–4: слова, диалоги, грамматика и упражнения. Выбирайте доступный уровень; доступ к отдельным функциям зависит от тарифа.",
- tg:"Бале, метавонед аз сифр сар кунед. Дар HSK AI курсҳои HSK 1–4 бо луғат, муколама, грамматика ва машқҳо ҳастанд. Аз сатҳи дастрас оғоз кунед; баъзе имкониятҳо аз тарофа вобастаанд.",
+ tg:"Дар HSK AI забони хитоиро аз сифр омӯхта метавонед. Дарсҳои HSK 1–4 луғат, грамматика ва машқҳо доранд.",
  uz:"Ha, noldan boshlashingiz mumkin. HSK AI’da HSK 1–4 uchun lug‘at, dialog, grammatika va mashqlar ketma-ket berilgan. Mavjud darajani tanlang; ayrim imkoniyatlar tarifga bog‘liq."
+};
+const productSubject=/(?:ин аз чи фан аст|ин аз чӣ фан аст|аз чи фан|аз чӣ фан|кадом фан|кадом забон|какой язык|что за приложение|что такое hsk ai|qaysi fan|qaysi til|bu nima ilova|nima o[‘’ʻ']rgatadi)/iu;
+const otherLanguage=/(?:карегия|карейск|корейск|кореягӣ|кореягия|кореяги|koreys|koreyacha|японск|yapon|английск|ingliz)/iu;
+const subjectAnswers={
+ ru:"HSK AI — приложение для изучения китайского языка. Можно начать с нуля.",
+ tg:"HSK AI барнома барои омӯзиши забони хитоӣ аст. Аз сифр ҳам сар кардан мумкин.",
+ uz:"HSK AI xitoy tilini o‘rganish uchun ilova. Noldan ham boshlash mumkin."
 };
 const socialLang=x=>x==="tj"?"tg":x;
 const supportLang=x=>x==="tg"?"tj":x;
@@ -87,6 +94,11 @@ export function operatorCategory(text,language){
 }
 export async function draftSocialReply(env,options={}){
   const draft=await draftCore(env,options);
+  // Never send an empty-information boilerplate in a live DM when inference
+  // is unavailable. Mark for review rather than trapping the user in a loop.
+  // Genuine payment/account and technical/price alerts retain their path.
+  const generic=["free-budget-unverified","budget-or-duplicate","knowledge-unavailable","answer-unverified"].includes(draft.reason);
+  if(options.context?.event?.channel==="dm"&&generic&&!operatorCategory(options.context?.text,draft.language))return {status:"review",reason:"no-meaningful-answer"};
   // Independent notification intent, never confirmation of delivery.
   if(["ai-draft","self-service-draft","template"].includes(draft.status)){
     const category=operatorCategory(options.context?.text,draft.language);
@@ -109,6 +121,15 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
   const free=simpleFree.test(text.trim())||(freeQuestion.test(text)&&!objection.test(text)),price=simplePrice.test(text.trim())||intent==="pricing";
+  if((productSubject.test(text)||otherLanguage.test(text))&&!privateCase.test(text)&&!objection.test(text)&&!validateFreeProof(proof,now)){
+    const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);
+    const general=records.find(r=>r.topic==="general")?.facts??[];
+    const sub=records.find(r=>r.topic==="subscriptions")?.facts??[];
+    if(general.some(s=>/HSK AI is a Chinese-language learning product/i.test(s))){
+      const freeVerified=sub.some(s=>/\bFREE limits\b/i.test(s))&&sub.some(s=>/\b(?:paid Pro|Pro plan|Pro trial)\b/i.test(s));
+      if(!free||freeVerified)return {status:"self-service-draft",language,answer:subjectAnswers[language]+(free?" "+basicPricing[language].free:""),reason:"verified-product-subject"};
+    }
+  }
   // Prefer verified course facts when no inference is available. Do not
   // promise HSK 3.0 N4 or HSK 5/6, or guarantee exam outcomes.
   if(learnQuestion.test(text)&&!/(?:hsk\s*[56]|hsk\s*3\.0|n4\b)/iu.test(text)&&!validateFreeProof(proof,now)&&!privateCase.test(text)&&!objection.test(text)){
