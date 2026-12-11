@@ -8,10 +8,11 @@ import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {openLocator} from "./social-inbox-locator.js";
 import {readExact} from "./social-inbox-exact-read.js";
 // Opt-in diagnostic only. No send, AI, new scheduler or public report endpoint.
-import {ROUTES} from "./social-inbox-routes.js";
+import {ROUTES,ZERNIO_KEY_NAMES as names} from "./social-inbox-routes.js";
+import {refreshSocialUsage} from "./social-inbox-usage.js";
 import {createPendingStore} from "./social-inbox-pending.js";
 import {inspectV2} from "./social-inbox-v2-read.js";
-const names={"ru-primary":["ZERNIO_RU_API_KEY","ZERNIO_API_KEY"],"tg-primary":["ZERNIO_TG_API_KEY"],"tiktok-telegram":["ZERNIO_TIKTOK_TELEGRAM_API_KEY"],"tiktok-facebook":["ZERNIO_TIKTOK_FACEBOOK_API_KEY"],"ru-facebook-threads":["ZERNIO_RU_FACEBOOK_THREADS_API_KEY"],"ru-expert":["ZERNIO_EXPERT_API_KEY"],"uz-instagram-tiktok":["ZERNIO_UZ_INSTAGRAM_TIKTOK_API_KEY"]};
+
 const enabled=e=>e.SOCIAL_INBOX_READ_ENABLED==="true"&&e.SOCIAL_INBOX_INGRESS_ENABLED==="true"&&e.DB?.prepare;
 const allowed=(e,r)=>r&&!r.blocked&&String(e.SOCIAL_INBOX_V2_READ_ACCOUNT_IDS??"").split(",").map(x=>x.trim()).includes(r.accountId);
 async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTelegram,readPolicy}){
@@ -135,6 +136,7 @@ export function fallbackRoutes(now){
 export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,scheduledTime=clock(),operatorTelegram,readPolicy}={}){
   if(!enabled(env))return {status:"disabled"};
   const start=clock();
+  if(env.SOCIAL_INBOX_USAGE_REFRESH_ENABLED==="true")try{await refreshSocialUsage(env,{clock,fetcher});}catch{}
   await createPendingStore(env.DB).sweep(start);
   if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"){
     await env.DB.prepare("DELETE FROM social_inbox_ack_recovery WHERE scope IN (SELECT scope FROM social_inbox_ack_recovery WHERE created_at<? LIMIT 100)").bind(start-72*3600000).run();

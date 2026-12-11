@@ -94,3 +94,6 @@ export const ROUTES=Object.freeze([
   }
 ].map(Object.freeze));
 export const routeFor=(group,id,platform)=>ROUTES.find(r=>r.group===group&&r.accountId===id&&r.platform===platform&&!r.blocked);
+
+// Shared credential names for exact read and usage refresh.
+export const ZERNIO_KEY_NAMES=Object.freeze({"ru-primary":["ZERNIO_RU_API_KEY","ZERNIO_API_KEY"],"tg-primary":["ZERNIO_TG_API_KEY"],"tiktok-telegram":["ZERNIO_TIKTOK_TELEGRAM_API_KEY"],"tiktok-facebook":["ZERNIO_TIKTOK_FACEBOOK_API_KEY"],"ru-facebook-threads":["ZERNIO_RU_FACEBOOK_THREADS_API_KEY"],"ru-expert":["ZERNIO_EXPERT_API_KEY"],"uz-instagram-tiktok":["ZERNIO_UZ_INSTAGRAM_TIKTOK_API_KEY"]});
