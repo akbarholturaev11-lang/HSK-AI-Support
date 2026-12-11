@@ -4,6 +4,7 @@ import {routeFor,ROUTES} from "./social-inbox-routes.js";
 import {OFFICIAL_LINKS} from "./links.js";
 import {eventIdentity} from "./social-inbox-send.js";
 import {validateFreeProof} from "./social-inbox-ai.js";
+import {SOCIAL_USAGE_MAX_AGE} from "./social-inbox-usage.js";
 const meta=new Set(["instagram","facebook"]);
 const id=x=>typeof x==="string"&&x.length>0&&x.length<=512&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const integer=Number.isSafeInteger;
@@ -50,7 +51,7 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
    if(action==="comment-private"&&!eligiblePrivateReply||action==="comment-public"&&!publicVerified||action==="conversation-reply"&&!eligibleConversation||action==="conversation-reminder")return null;
    const u=await db.prepare("SELECT month,sent,checked_at,complete,evidence_ref FROM social_inbox_usage_evidence WHERE singleton=1").bind().first();
    const month=new Date(now).toISOString().slice(0,7);
-   const usage=u&&reference(u.evidence_ref)&&u.complete===1&&u.month===month&&integer(u.sent)&&u.sent>=0&&integer(u.checked_at)&&now>=u.checked_at&&now-u.checked_at<=300000?{verified:true,complete:true,month,sent:u.sent,checkedAt:new Date(u.checked_at).toISOString()}:null;
+   const usage=u&&reference(u.evidence_ref)&&u.complete===1&&u.month===month&&integer(u.sent)&&u.sent>=0&&integer(u.checked_at)&&now>=u.checked_at&&now-u.checked_at<=SOCIAL_USAGE_MAX_AGE?{verified:true,complete:true,month,sent:u.sent,checkedAt:new Date(u.checked_at).toISOString()}:null;
    // If private usage is unknown, do not silently change a private-first reply into a public reply.
    if((eligiblePrivateReply||eligibleConversation)&&!usage)return null;
    const ai=await db.prepare("SELECT proof_json,evidence_ref FROM social_inbox_ai_evidence WHERE singleton=1").bind().first();

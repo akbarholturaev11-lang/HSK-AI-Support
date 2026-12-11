@@ -3,7 +3,7 @@ import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {sanitizeConversationText,CONTEXT_MESSAGES} from "./conversation.js";
 // Staged draft-only adapter. Shared Support AI, R2 and language detection; no social sends.
 import {generateSocialSupportDraft} from "./ai.js";
-import {detectReplyLanguage,isObviouslyWrongLanguage} from "./language.js";
+import {detectReplyLanguage,isObviouslyWrongLanguage,conversationalFallback,isConversationalTurn} from "./language.js";
 import {rankKnowledgeTopics,readKnowledgeTopics,knowledgeEvidenceFacts,KNOWLEDGE_TOPICS} from "./knowledge.js";
 import {classify,planReply} from "./social-inbox-intent.js";
 import {eventIdentity} from "./social-inbox-send.js";
@@ -59,6 +59,7 @@ export async function reserveSocialAi(db,{id,now,proof}={}){
 export function operatorCategory(text,language){
   if(typeof text!=="string"||!text.trim()||text.length>600||sensitive.test(text))return null;
   const t=text.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu,"'");
+  if(isConversationalTurn(t))return null;
   if(privateRecord.test(t)||requiresHumanVerification(t))return "private-payment-account";
   if(classify(t,language)==="pricing"||/(?:дорог|дешев|скидк|цен[ауы]|стоимост|сколько стоит|бесплат|тариф|нарх|чанд пул|қимат|гарон|арзон|ройгон|bepul|qimmat|arzon|narx|tarif|chegirma|қанча туради|қиммат|арзон|бепул|чегирма|qancha turadi|почему платн|почему платить)/iu.test(t))return "price-objection";
   if(privateCase.test(t)||/(?:не открыв|не могу войти|вылет|завис|не загружа|сбой|не устанавлива|намешавад|кушода намешавад|намекунад|очилма|ишлама|хатолик|муаммо|ochilmay|ishlamay|muammo|yuklanmay|xatolik|crash|bug)/iu.test(t))return "technical-issue";
@@ -83,6 +84,8 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   }
   const lang=detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
   if(sensitive.test(text))return blocked("unsafe-input");
+  const conversational=conversationalFallback(text,lang);
+  if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.

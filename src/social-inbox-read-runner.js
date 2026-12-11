@@ -111,6 +111,11 @@ export async function processPendingRead(env,{clock=Date.now,fetcher=fetch,opera
 // leases/cooldown remain authoritative. No unbounded loop or new scheduler.
 export async function drainPendingReads(env,{clock=Date.now,fetcher=fetch,operatorTelegram,readPolicy,start=clock()}={}){
   if(!enabled(env))return {processed:0};
+  // Refresh on demand when a scheduled refresh was missed because another group was busy.
+  if(env.SOCIAL_INBOX_USAGE_REFRESH_ENABLED==="true")try{
+    const u=await env.DB.prepare("SELECT checked_at,complete FROM social_inbox_usage_evidence WHERE singleton=1").bind().first();
+    if(!u||clock()-u.checked_at>=300000)await refreshSocialUsage(env,{clock,fetcher});
+  }catch{}
   let processed=0;
   for(let i=0;i<12&&clock()-start<15000;i++){
     // One blocked credential must not starve other accounts behind its backlog.

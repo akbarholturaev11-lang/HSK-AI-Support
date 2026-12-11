@@ -3,7 +3,7 @@ const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const actions=new Set(["comment-private","comment-public","conversation-reply","conversation-reminder"]);
 const blocked=reason=>({status:"blocked",reason});
 const gatesRequired=["enabled","accountVerified","nativeOverlapCleared","freshCandidate","writePermissionVerified","afterCutover","otherSendersCoordinated"];
-const maxAge=300000;
+import {SOCIAL_USAGE_MAX_AGE as maxAge} from "./social-inbox-usage.js";
 function safeError(){return Error("social inbox state unavailable");}
 async function run(db,sql,args,{countTrigger=false}={}){
   try{

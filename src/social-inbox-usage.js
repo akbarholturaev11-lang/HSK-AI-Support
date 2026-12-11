@@ -2,6 +2,8 @@
 // No write to the provider, new scheduler, AI, or release permission.
 import {ROUTES,ZERNIO_KEY_NAMES} from "./social-inbox-routes.js";
 const groups=Object.keys(ZERNIO_KEY_NAMES);
+// Five-minute refresh cadence plus two missed intervals; local reservations remain atomic.
+export const SOCIAL_USAGE_MAX_AGE=15*60000;
 const monthOf=ms=>new Date(ms).toISOString().slice(0,7);
 export function currentCycleCount(usage,billing,now){
   if(!Number.isSafeInteger(now)||usage?.usageBased!==true||billing?.billingSystem!=="metronome"||
