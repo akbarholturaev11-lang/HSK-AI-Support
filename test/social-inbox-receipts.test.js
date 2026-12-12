@@ -33,3 +33,18 @@ test("V1 public acknowledgement independently resolves exact nested owner reply"
   }
  }
 });
+
+test("live V1 message envelope independently confirms exact receipt when V2 misses it",async()=>{
+ const args={...base,event:dm,action:"conversation-reply",receiptId:"m",recipientId};
+ for(const msg of [m,{...m,deliveryStatus:"read"}]){
+ let calls=0;
+ const r=await verifyV2Receipt({...args,fetcher:async(u,o)=>{calls++;assert.equal(o.method,"GET");if(u.pathname.startsWith("/v1/")){assert.equal(u.searchParams.get("accountId"),event.accountId);assert.equal(u.searchParams.get("sortOrder"),"desc");return response({status:"success",messages:[msg],pagination:{hasMore:false},sortOrderApplied:"desc"});}return response(u.pathname.endsWith("/messages")?page([],{sortApplied:"sent-desc"}):c);}});
+ assert.equal(r.verified,true);assert.equal(calls,3);
+ }
+ for(const bad of [{...m,id:"foreign"},{...m,accountId:"foreign"},{...m,deliveryStatus:undefined},{...m,direction:"incoming"}]){
+ const r=await verifyV2Receipt({...args,fetcher:async u=>response(u.pathname.startsWith("/v1/")?{messages:[bad]}:u.pathname.endsWith("/messages")?page([],{sortApplied:"sent-desc"}):c)});
+ assert.equal(r.verified,false);
+ }
+ let v1=0;const r=await verifyV2Receipt({...args,fetcher:async u=>{if(u.pathname.startsWith("/v1/"))v1++;return u.pathname.endsWith("/messages")?{ok:false,status:429}:response(c);}});
+ assert.equal(r.verified,false);assert.equal(v1,0);
+});
