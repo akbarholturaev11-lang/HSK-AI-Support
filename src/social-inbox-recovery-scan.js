@@ -1,6 +1,7 @@
 // Bounded rotating recovery scan; no AI or provider writes. Cursor state contains no message text.
 import {enqueueRecovered,exactPendingKey} from "./social-inbox-recovery.js";
 import {isSocialOptout,persistSocialOptout} from "./social-inbox-policy.js";
+import {scopedCommentRows} from "./social-inbox-exact-read.js";
 const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=1024&&!/[\x00-\x1f]/.test(x)&&x!=="."&&x!=="..";
 const stamp=x=>typeof x==="string"?Date.parse(x):NaN;
@@ -62,10 +63,22 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
    let c;
    try{c=await get("/comments",{accountId:route.accountId,postId:parent.id,limit:25,...(s.child?{cursor:s.child}:{})});}catch(e){if(e?.status!=="cursor-rejected")throw e;await advance({...start(),parent:s.parent,steps:s.steps+1});return {...out,status:"scan-cursor-reset"};}
    if(!page(c,25)||c.meta?.platform!==route.platform||c.meta.postId!==parent.id||c.meta.adId||!c.data.every(x=>commentScope(x,route,parent.id))||c.pagination.nextCursor!==null&&c.pagination.nextCursor===s.child)throw {status:"schema"};
-   for(const x of c.data){
+   const event={accountId:route.accountId,platform:route.platform,subjectId:parent.id};
+   let entries=scopedCommentRows(c.data,event);
+   // One extra scoped read, if the provider explicitly reports more replies.
+   // Preserve the existing request budget; exact candidate read is still required.
+   const truncated=c.data.find(x=>Number.isSafeInteger(x.replyCount)&&x.replyCount>(x.replies?.length??0)&&x.repliesHasMore===true);
+   if(truncated&&out.requests<3){
+    const h=await get("/comments",{accountId:route.accountId,postId:parent.id,parentCommentId:truncated.platformCommentId,limit:100});
+    if(page(h,100)&&h.meta?.platform===route.platform&&h.meta.postId===parent.id&&!h.meta.adId&&h.parentComment?.id===truncated.id&&h.data.every(x=>commentScope(x,route,parent.id)&&[truncated.id,truncated.platformCommentId].includes(x.parentId))){
+      const extra=scopedCommentRows([{...truncated,replies:h.data}],event);
+      entries=[...new Map([...entries,...extra].map(x=>[x.row.id,x])).values()];
+    }
+   }
+   for(const {row:x} of entries){
     const t=stamp(x.createdTime);
     if(recentStop(t)&&x.from?.isOwner===false&&valid(x.from.id)&&x.isHidden===false&&isSocialOptout(x.message)){await optedOut(x.from.id);continue;}
-    if(!Number.isFinite(t)||x.from?.isOwner===true||x.isHidden!==false||x.canReply!==true||x.parentId)continue;
+    if(!Number.isFinite(t)||x.from?.isOwner===true||x.isHidden!==false||x.canReply!==true)continue;
     if(Array.isArray(x.replies)&&x.replies.some(r=>r.from?.isOwner===true)){out.answered++;continue;}
     if(x.from?.isOwner!==false||!valid(x.from?.id)||!Number.isSafeInteger(x.replyCount)||typeof x.message!=="string"||!x.message.trim()){out.unknown++;continue;}
     const incomplete=!Array.isArray(x.replies)||x.replyCount!==x.replies.length||x.replies.some(r=>r.from?.isOwner!==false);
