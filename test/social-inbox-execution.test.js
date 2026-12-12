@@ -265,3 +265,25 @@ test("live RU free question and localized equivalents get substantive public ans
   }
  }
 });
+
+test("TikTok customer follow-up receives a substantive public answer at its own ID; replay cannot send twice",async()=>{
+ const route=ROUTES.find(r=>r.platform==="tiktok"&&r.language==="ru"),f=fixture("А приложение бесплатное?","tiktok",route);
+ f.env.KB={get:async()=>({json:async()=>({topic:"subscriptions",source_commit:"a".repeat(40),facts:["CURRENT STANDARD FREE limits, owner-confirmed: lesson.start 2/day.","Paid Pro is PRO_ACTIVE only with approved payment."]})})};
+ const rootId=route.accountId+":post:root";
+ f.parent.parentId=rootId;
+ const previous={...f.parent,id:route.accountId+":post:prior",platformCommentId:"prior",parentId:rootId,from:{id:"page",isOwner:true},createdTime:new Date(now-20000).toISOString(),message:"Ссылка для скачивания HSK AI — в профиле."};
+ const root={...f.parent,id:rootId,platformCommentId:"root",parentId:null,createdTime:new Date(now-30000).toISOString(),message:"HSK",replyCount:2,replies:[previous,f.parent]};
+ const fetcher=async(u,o)=>{
+  const url=new URL(u);
+  if(o.method==="POST"){assert.ok(url.pathname.startsWith("/v1/inbox/comments/"));assert.equal(JSON.parse(o.body).commentId,"comment");return f.args.fetcher(u,o);}
+  if(url.pathname.startsWith("/v1/")){
+   return reply({meta:{accountId:route.accountId,postId:"post",platform:"tiktok"},pagination:{hasMore:false},comments:[{id:"root",platform:"tiktok",replyCount:2,replies:[{id:"prior",platform:"tiktok",parentId:"root",from:{isOwner:true}}, {id:"comment",platform:"tiktok",parentId:"root",replyCount:1,replies:[{id:"new-reply",platform:"tiktok",parentId:"comment",from:{isOwner:true},isHidden:false,message:f.writes.at(-1).body.message,createdTime:new Date(now).toISOString()}]}]}]});
+  }
+  return reply(page([root],{meta:{platform:"tiktok",postId:"post"}}));
+ };
+ const initial=await readExact({route,locator:f.args.locator,key:"fake",now,fetcher,observeHuman:true});
+ assert.equal(initial.status,"exact-candidate");assert.equal(initial.context.history.length,2);
+ const result=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
+ assert.equal(result.status,"verified-sent");assert.equal(f.writes.length,1);assert.match(f.writes[0].body.message,/Pro/);
+ await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,1);
+});
