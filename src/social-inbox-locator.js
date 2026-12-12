@@ -15,7 +15,7 @@ function isLocator(x){
 export function locatorFromWebhook(p,route){
   if(p.event==="comment.received"){
     const c=p.comment;
-    if(c?.author?.isOwnAccount===true||c?.isReply===true||c?.isLive===true||c?.ad)return {kind:"skip"};
+    if(c?.author?.isOwnAccount===true||c?.isLive===true||c?.ad)return {kind:"skip"};
     if(c?.platform!==route.platform||![c.platformPostId,c.id].every(valid))return null;
     return {kind:"comment",subjectId:c.platformPostId,eventId:c.id};
   }
