@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {inspectV2} from "../src/social-inbox-v2-read.js";
-import {processPendingRead,drainPendingReads,runSocialReadCron,fallbackRoutes} from "../src/social-inbox-read-runner.js";
+import {processPendingRead,drainPendingReads,runSocialReadCron,fallbackRoutes,runFallbackRound} from "../src/social-inbox-read-runner.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString();
 const scope={accountId:route.accountId,platform:route.platform},meta={accountsQueried:1,accountsFailed:0,failedAccounts:[]};
@@ -45,3 +45,27 @@ test("fallback drain has fixed work cap and honors start-time deadline",async()=
 });
 
 test("successful reads drain same credential group without an artificial minute cooldown",async()=>{const f=fixture();f.enqueue("a");f.enqueue("b");const calls=[];assert.equal((await drainPendingReads(f.env,{clock:()=>now,fetcher:fetchComments(calls)})).processed,2);assert.equal(calls.length,4);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending WHERE status='done'").get().n,2);assert.equal(f.db.prepare("SELECT until_at FROM social_inbox_read_guard WHERE credential_group=?").get(route.group).until_at,now);});
+
+test("recovery gets all first turns, advances up to two extra cursors, and drains discoveries immediately",async()=>{
+ const routes=fallbackRoutes(0),calls=[],drains=[];let t=now;
+ await runFallbackRound({routes,scheduledTime:0,start:now,clock:()=>t,recovery:true,read:async(r,channel)=>{calls.push(r.accountId);t+=10;return {status:"scan-progress",candidate:1};},drain:async()=>{drains.push(calls.length);}});
+ assert.deepEqual(calls.slice(0,routes.length),routes.map(r=>r.accountId));
+ assert.equal(calls.length,routes.length+2);
+ assert.deepEqual(drains,[routes.length,routes.length+2]);
+});
+test("recovery extra passes rotate and stop on terminal or provider cooldown; preserve time budget",async()=>{
+ const routes=fallbackRoutes(0),calls=[];
+ await runFallbackRound({routes,scheduledTime:900000,start:now,clock:()=>now,recovery:true,read:async(r)=>{calls.push(r.accountId);return {status:r===routes[0]?"rate-limited":r===routes[1]?"scan-cycle-end":"scan-progress",candidate:0};},drain:async()=>{throw Error("no discoveries");}});
+ assert.deepEqual(calls.slice(0,routes.length),routes.map(r=>r.accountId));
+ assert.ok(calls.slice(routes.length).every(id=>![routes[0].accountId,routes[1].accountId].includes(id)));
+ assert.equal(calls.length,routes.length+Math.min(2,routes.length-2));
+ if(routes.length>3)assert.equal(calls[routes.length],routes[3].accountId);
+ let time=now,n=0;
+ await runFallbackRound({routes,scheduledTime:0,start:now,clock:()=>time,recovery:true,read:async()=>{n++;time+=21000;return {status:"scan-progress",candidate:1};},drain:async()=>{throw Error("out of time");}});
+ assert.equal(n,1);
+});
+test("diagnostic mode retains single pass without extra reads or draining",async()=>{
+ const routes=fallbackRoutes(0);let n=0;
+ await runFallbackRound({routes,scheduledTime:0,start:now,clock:()=>now,recovery:false,read:async()=>{n++;return {status:"scan-progress",candidate:1};},drain:async()=>{throw Error("diagnostic must not drain");}});
+ assert.equal(n,routes.length);
+});
