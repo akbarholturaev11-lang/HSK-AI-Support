@@ -42,3 +42,12 @@ test("V2 receipt candidate is rejected on partial failure or unexpected status",
 test("no idempotency key or unsupported channel/action cannot call provider",async()=>{let n=0;const fetcher=async()=>{n++;throw Error("unexpected")};for(const x of [{event,action:"comment-private"},{event:{...event,channel:"dm"},action:"comment-private",attempt:"a"},{event:{...event,platform:"tiktok"},action:"comment-private",attempt:"a"}])assert.equal((await sendOnce({...x,message:"test",key,fetcher})).status,"uncertain");assert.equal(n,0);});
 
 test("accepted private send with missing receipt may send one neutral public reply, never claim delivery or retry private",async()=>{const f=fixture();const r=await executeReply({...f.args,canPublicFallback:()=>true,verifyReceipt:async x=>x.action==="comment-private"?null:{...x,status:"verified-sent",verified:true}});assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"verified-sent");assert.equal(f.calls.length,2);assert.doesNotMatch(f.calls[1].body.text,/Ответили|отправили/i);await executeReply(f.args);assert.equal(f.calls.length,2);});
+
+test("successful 200/201 variant is a candidate only with exact action receipt",async()=>{
+ for(const status of [200,201]){
+  const privateResult=await sendOnce({event,action:"comment-private",message:"test",key,attempt:"a",fetcher:async()=>({ok:true,status,json:async()=>({platform:"instagram",messageId:"m"})})});
+  assert.equal(privateResult.status,"receipt-candidate");
+  const dmResult=await sendOnce({event:{...event,subjectId:"c/a",channel:"dm"},action:"conversation-reply",message:"test",key,attempt:"a",fetcher:async()=>({ok:true,status,json:async()=>({conversationId:"c/a",messageId:"m"})})});
+  assert.equal(dmResult.status,"receipt-candidate");
+ }
+});
