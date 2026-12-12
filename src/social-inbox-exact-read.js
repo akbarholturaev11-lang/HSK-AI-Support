@@ -7,6 +7,39 @@ import {SOCIAL_DM_QUIET_MS} from "./social-inbox-pending.js";
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=2048&&x!=="."&&x!==".."&&!/[\x00-\x1f]/.test(x);
 const time=x=>typeof x==="string"?Date.parse(x):NaN;
 const scoped=(x,r)=>x?.accountId===r.accountId&&x.platform===r.platform;
+// Only traverse children whose authenticated composite ID and explicit parent
+// agree with the same owned post. No inference from display names or text.
+export function scopedCommentRows(rows,event){
+  const found=[],seen=new Set(),ambiguous=new Set();
+  function visit(row,parent,ancestors){
+    if(!row||row.platform!==event.platform||!valid(row.platformCommentId)||!matchesCommentId(row.id,{...event,eventId:row.platformCommentId}))return;
+    if(parent&&![parent.id,parent.platformCommentId].includes(row.parentId))return;
+    if(seen.has(row.id)){ambiguous.add(row.id);return;}
+    seen.add(row.id);found.push({row,ancestors});
+    if(Array.isArray(row.replies))for(const child of row.replies)visit(child,row,[...ancestors,row]);
+  }
+  for(const row of rows)visit(row,null,[]);
+  return found.filter(x=>!ambiguous.has(x.row.id)&&!x.ancestors.some(a=>ambiguous.has(a.id)));
+}
+function commentHistory(entry,recipientId,now){
+  if(!entry?.row?.parentId||!entry.ancestors.length)return [];
+  const before=time(entry.row.createdTime);
+  const candidates=[...entry.ancestors];
+  // Flat reply threads (e.g. TikTok) can expose earlier owner replies as
+  // siblings under the same customer's root. Do not mix other authors.
+  for(const parent of entry.ancestors){
+    if(parent.from?.isOwner===false&&parent.from.id===recipientId&&Array.isArray(parent.replies)){
+      for(const row of parent.replies){
+        if(row.from?.isOwner===true&&row.platform===entry.row.platform&&[parent.id,parent.platformCommentId].includes(row.parentId)&&valid(row.platformCommentId)&&matchesCommentId(row.id,{accountId:entry.row.id.split(":").map(decodeURIComponent)[0],subjectId:entry.row.id.split(":").map(decodeURIComponent)[1],eventId:row.platformCommentId}))candidates.push(row);
+      }
+    }
+  }
+  const unique=[...new Map(candidates.map(x=>[x.id,x])).values()];
+  return safeSocialHistory(unique.filter(x=>x.isHidden===false&&time(x.createdTime)<before&&(x.from?.isOwner===true||x.from?.isOwner===false&&x.from.id===recipientId)).map(x=>({
+    id:x.id,createdAt:x.createdTime,direction:x.from.isOwner?"outgoing":"incoming",senderId:x.from.id,message:x.message,
+    ...(x.from.isOwner?{sentVia:"api",deliveryStatus:"sent"}:{})
+  })),{participantId:recipientId,now});
+}
 export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,observeHuman=false,debounce=false}={}){
   const out={status:"review",requests:0,candidate:0,answered:0,unknown:0,retryMs:0};
   if(!route||route.blocked||!locator||typeof key!=="string"||!key.trim())return out;
@@ -50,23 +83,26 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
     if(event.channel==="comment"){
       const listing=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform),{allowPartial:true});
       let rows=Array.isArray(listing)?listing:listing.rows;
-      const partialParent=rows.find(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
-      const incomplete=["tiktok","youtube"].includes(event.platform)&&partialParent&&(!Array.isArray(partialParent.replies)||partialParent.replyCount!==partialParent.replies.length)&&!partialParent.replies?.some(x=>x.from?.isOwner===true);
-      if(!Array.isArray(listing)||incomplete){
+      let entry=scopedCommentRows(rows,event).find(x=>x.row.platformCommentId===event.eventId);
+      const partialParent=entry?.row;
+      const incomplete=partialParent&&(!Array.isArray(partialParent.replies)||partialParent.replyCount!==partialParent.replies.length||partialParent.repliesHasMore===true)&&!partialParent.replies?.some(x=>x.from?.isOwner===true);
+      if(!Array.isArray(listing)||!entry||incomplete){
         // Large post or truncated inline children: require full exact parent proof.
         const d=await get("/comments",{accountId:route.accountId,postId:event.subjectId,parentCommentId:event.eventId,limit:100});
         const p=d.parentComment;
+        if(!p&&Array.isArray(listing)&&!entry){out.status="not-found";return out;}
         if(d.meta?.platform!==route.platform||d.meta.postId!==event.subjectId||d.meta.adId||!Array.isArray(d.data)||d.data.length>100||d.pagination?.hasMore!==false||d.pagination.nextCursor!==null||!p||p.platform!==route.platform||p.platformCommentId!==event.eventId||!matchesCommentId(p.id,event)||!Number.isSafeInteger(p.replyCount)||p.replyCount!==d.data.length||d.data.some(x=>x.platform!==route.platform||!valid(x.platformCommentId)||!matchesCommentId(x.id,{...event,eventId:x.platformCommentId})||![p.id,event.eventId].includes(x.parentId)||typeof x.from?.isOwner!=="boolean")||new Set(d.data.map(x=>x.id)).size!==d.data.length)throw {status:"partial"};
-        rows=[{...p,replies:d.data}];
+        const exactParent={...p,replies:d.data,repliesHasMore:false};
+        entry={row:exactParent,ancestors:entry?.ancestors??[]};
       }
-      const hit=rows.filter(x=>x.platformCommentId===event.eventId&&matchesCommentId(x.id,event));
-      if(hit.length!==1){out.status="not-found";return out;}
-      const c=hit[0];
+      if(!entry){out.status="not-found";return out;}
+      const c=entry.row;
       if(c.from?.isOwner===false&&valid(c.from.id)&&c.isHidden===false&&recent(c.createdTime,72*3600000)&&isSocialOptout(c.message))return {...out,status:"opted-out",optoutRecipient:c.from.id};
-      if(c.from?.isOwner===true||c.isHidden===true||c.parentId||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
+      if(c.from?.isOwner===true||c.isHidden===true||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
       if(Array.isArray(c.replies)&&c.replies.some(x=>x.from?.isOwner===true)){out.status="answered";out.answered=1;return out;}
-      if(c.from?.isOwner!==false||!valid(c.from?.id)||c.canReply!==true||c.isHidden!==false||!Number.isSafeInteger(c.replyCount)||!Array.isArray(c.replies)||c.replyCount!==c.replies.length||c.replies.some(x=>x.from?.isOwner!==false)){out.unknown=1;return out;}
+      if(c.from?.isOwner!==false||!valid(c.from?.id)||c.canReply!==true||c.isHidden!==false||!Number.isSafeInteger(c.replyCount)||!Array.isArray(c.replies)||c.repliesHasMore===true||c.replyCount!==c.replies.length||c.replies.some(x=>x.from?.isOwner!==false)){out.unknown=1;return out;}
       event.providerCommentId=c.id;recipientId=c.from.id;text=c.message;occurredAt=time(c.createdTime);
+      history=commentHistory(entry,recipientId,now);
     }else{
       const c=await get("/conversations/"+encodeURIComponent(event.subjectId));
       if(!scoped(c,route)||c.id!==event.subjectId||c.status!=="active"||!valid(c.participantId))throw {status:"schema"};
