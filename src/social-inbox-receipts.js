@@ -59,11 +59,19 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
           seen.add(row.id);rows.push(row);
         }
         if(p.hasMore===false){
-          const parents=rows.filter(x=>x.id===event.eventId);
-          if(parents.length!==1)return uncertain();
-          const parent=parents[0];
+          const candidates=[];
+          const visited=new Set();let ambiguous=false;
+          function visit(row,parent){
+            if(!id(row?.id)||row.platform!==event.platform||parent&&row.parentId!==parent.id)return;
+            if(visited.has(row.id)){ambiguous=true;return;}visited.add(row.id);
+            if(row.id===event.eventId)candidates.push(row);
+            if(Array.isArray(row.replies))for(const child of row.replies)visit(child,row);
+          }
+          for(const row of rows)visit(row,null);
+          if(ambiguous||candidates.length!==1)return uncertain();
+          const parent=candidates[0];
           if(!Array.isArray(parent.replies)||!Number.isSafeInteger(parent.replyCount)||parent.replyCount<parent.replies.length)return uncertain();
-          const matches=parent.replies.filter(x=>id(x.id)&&x.id!==event.eventId&&x.from?.isOwner===true&&x.isHidden!==true&&(!x.platform||x.platform===event.platform)&&x.message===message&&recent(x.createdTime));
+          const matches=parent.replies.filter(x=>id(x.id)&&x.id!==event.eventId&&x.from?.isOwner===true&&x.isHidden!==true&&(!x.platform||x.platform===event.platform)&&(!x.parentId||x.parentId===event.eventId)&&(!parent.parentId||x.parentId===event.eventId)&&x.message===message&&recent(x.createdTime));
           if(matches.length!==1||new Set(parent.replies.map(x=>x.id)).size!==parent.replies.length)return uncertain();
           const actual=[event.accountId,event.subjectId,matches[0].id].map(encodeURIComponent).join(":");
           return {status:"verified-sent",verified:true,event,action,receiptId:actual};
