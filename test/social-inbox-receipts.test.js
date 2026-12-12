@@ -48,3 +48,15 @@ test("live V1 message envelope independently confirms exact receipt when V2 miss
  let v1=0;const r=await verifyV2Receipt({...args,fetcher:async u=>{if(u.pathname.startsWith("/v1/"))v1++;return u.pathname.endsWith("/messages")?{ok:false,status:429}:response(c);}});
  assert.equal(r.verified,false);assert.equal(v1,0);
 });
+
+test("nested TikTok receipt requires exact parent, never a sibling owner's reply",async()=>{
+ const e={...event,platform:"tiktok",eventId:"next",providerCommentId:"account:post%2Fa:next"};
+ const owner={id:"r",platform:"tiktok",parentId:"next",from:{isOwner:true},message,createdTime:at};
+ const target={id:"next",platform:"tiktok",parentId:"c",replyCount:1,replies:[owner]};
+ const root={id:"c",platform:"tiktok",replyCount:1,replies:[target]};
+ const body={meta:{accountId:e.accountId,postId:e.subjectId,platform:e.platform},pagination:{hasMore:false},comments:[root]};
+ const args={...base,event:e,receiptId:undefined};
+ assert.equal((await verifyV2Receipt({...args,fetcher:async()=>response(body)})).verified,true);
+ const wrong={...body,comments:[{...root,replies:[{...target,replies:[{...owner,parentId:"c"}]}]}]};
+ assert.equal((await verifyV2Receipt({...args,fetcher:async()=>response(wrong)})).verified,false);
+});
