@@ -114,3 +114,11 @@ Deep links select source and language, but **do not authenticate a user account*
 - To redeploy from a trusted authenticated environment use npm run deploy. Verify that production secrets remain in Cloudflare.
 - Do not request or store passwords, card numbers, CVV, login tokens or SMS codes.
 - Workers AI usage has a Cloudflare free daily quota, and requests beyond it fail safely to the operator.
+
+### Feedback-driven KB correction (staged)
+Reuse the existing HSK AI KB Sync process; Feedback never edits knowledge directly. See [Social Inbox executor — S6c](docs/SOCIAL_INBOX_EXECUTOR.md#s6c-owner-approved-knowledge-correction-2026-12-10). The offline `scripts/prepare-knowledge-correction.mjs` prepares a narrow approved diff against the exact existing object and verified HSK-AI-Bot/main source. It cannot grant approval or write R2. No new task, credentials or runtime model.
+
+
+### Social Inbox acceptance
+
+Use [the current 13-account acceptance matrix](docs/SOCIAL_INBOX_ACCEPTANCE.md) for individual platform/account proof and safe release gates. Historical executor notes are not current production status.
