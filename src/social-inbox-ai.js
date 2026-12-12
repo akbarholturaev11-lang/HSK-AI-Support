@@ -139,7 +139,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   let aiFailure=null;
   // Keep an exact link keyword deterministic, but normal questions use AI first.
   if(text.trim().toLowerCase()!=="hsk"&&env?.SOCIAL_INBOX_AI_DRAFT_ENABLED==="true"&&(primary||backup)&&env.KB?.get){
-    const history=event.channel==="dm"&&Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
+    const history=Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
       if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateRecord.test(m.content)||requiresHumanVerification(m.content))return [];
       const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
     }):[];
