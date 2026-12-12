@@ -1,4 +1,4 @@
-import {inspectAckRecovery,prepareAckRecovery} from "./social-inbox-ack-recovery.js";
+import {inspectAckRecovery,prepareAckRecovery,hskCommentCopy} from "./social-inbox-ack-recovery.js";
 import {resolvePrivateConversation} from "./social-inbox-conversation-resolver.js";
 // Single staged composition of exact GET -> Support draft -> D1 reserve -> V2 send -> independent receipt.
 // This module has no public route, no env-based attestation shortcut and no live policy reader.
@@ -41,9 +41,9 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     if(!proofValid(p,context,clock()))return block("policy-unverified");
     if(event.channel==="dm"&&(!meta.has(event.platform)||p.eligibleConversation!==true))return block("conversation-ineligible");
     const recovery=await inspectAckRecovery(env.DB,context,secret,clock());
-    if(!["new","recover"].includes(recovery.status))return block("prior-"+recovery.status);
+    if(!["new","recover","recover-fallback"].includes(recovery.status))return block("prior-"+recovery.status);
     let draft=null;
-    if(recovery.status!=="recover"){
+    if(recovery.status==="new"){
       try{draft=draftCache?await draftCache.get(context,p):null;}catch{return {...block("draft-cache-unavailable"),retryRead:true};}
       if(!draft){
         draft=await draftSocialReply(env,{context,link:p.link,proof:p.aiProof,now:clock(),secret,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
@@ -54,20 +54,20 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     }
     const operatorNotification=draft?.operatorNotification;
     const safe=(r)=>({status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.privateStatus?{privateStatus:r.privateStatus}:{}),...(r.publicStatus?{publicStatus:r.publicStatus}:{}),...(r.rateLimited?{rateLimited:true}:{}),...(r.warning?{warning:true}:{}),...(operatorNotification?{operatorNotification}: {})});
-    // First acceptance scope: one owned RU Instagram account, exact HSK keyword.
-    const hskPilot=route.group==="ru-primary"&&event.platform==="instagram"&&event.channel==="comment"&&context.text.normalize("NFKC").trim().toLowerCase()==="hsk";
-    const pilotAck="Отправили ссылку в личные сообщения!";
-    const pilotFailure="Не смогли отправить личное сообщение. Ссылку также можно найти в профиле.";
+    // Identical keyword policy on every registered account; platform capability
+    // and fresh permission gates still decide which actions can be sent.
+    const copy=hskCommentCopy(context);
     const plan=(reply)=>{
-      if(recovery.status==="recover")return {action:"recover-private-ack",message:hskPilot?pilotAck:recovery.message};
+      if(recovery.status==="recover")return {action:"recover-private-ack",message:recovery.message};
+      if(recovery.status==="recover-fallback")return {action:"recover-private-fallback",message:recovery.message};
       const base=planSupportDraft({...reply,draft,platform:event.platform,channel:event.channel});
-      if(!hskPilot)return base;
-      if(base.action==="private-then-public-draft")return {...base,hskPilot:true,publicAfterVerifiedPrivate:pilotAck,publicDefinitiveFallback:pilotFailure};
-      if(base.action==="public-draft"&&reply.eligiblePrivateReply!==true)return {...base,message:pilotFailure};
+      if(!copy)return base;
+      if(base.action==="private-then-public-draft")return {...base,hskKeyword:true,publicAfterVerifiedPrivate:copy.ack,publicDefinitiveFallback:copy.failure,publicFallback:copy.public};
+      if(base.action==="public-draft"&&reply.eligiblePrivateReply!==true)return {...base,message:meta.has(event.platform)?copy.failure:copy.public};
       return base;
     };
     const planned=plan({text:context.text,link:p.link,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
-    if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack"].includes(planned.action))return safe(block("no-safe-plan"));
+    if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack","recover-private-fallback"].includes(planned.action))return safe(block("no-safe-plan"));
     if(planned.action==="private-then-public-draft"&&!await prepareAckRecovery(env.DB,context,secret,draft.language,clock()))return safe(block("recovery-state-unavailable"));
     // Re-read the exact source before each action. Never call the AI again to compare plans.
     let retryMs=0,privateReceiptPolicyValid=false;
@@ -108,8 +108,8 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     };
     const recipientKey=await recipientPolicyKey(event,context.recipientId,secret);
     const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:priv=>retryMs===0&&(privateReceiptPolicyValid||(event.platform==="facebook"&&priv.accepted===false))});
-    // Requeue only an independently verified private send with no public reservation.
-    const pendingAck=result.privateStatus==="verified-sent"&&result.publicStatus!=="verified-sent"&&(await inspectAckRecovery(env.DB,context,secret,clock())).status==="recover";
+    // Requeue a proven private outcome only when the public action was not reserved.
+    const pendingAck=["verified-sent","definitive-not-sent"].includes(result.privateStatus)&&result.publicStatus!=="verified-sent"&&["recover","recover-fallback"].includes((await inspectAckRecovery(env.DB,context,secret,clock())).status);
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";
     return {...safe(result),...(pendingAck?{pendingAck:true}:{}),...(retryRead?{retryRead:true,retryMs}:{}),...(retryMs>0?{retryMs}:{})};
   }catch{return block("execution-unavailable");}

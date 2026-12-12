@@ -29,7 +29,7 @@ function matchesReplyId(id,event){
   if(typeof id!=="string"||id.length>2048)return false;
   try{const a=id.split(":").map(decodeURIComponent);return a.length===3&&a[0]===event.accountId&&a[1]===event.subjectId&&validId(a[2])&&a[2]!==event.eventId;}catch{return false;}
 }
-export async function sendOnce({event,action,message,key,attempt,fetcher=fetch,hskPilot=false}={}){
+export async function sendOnce({event,action,message,key,attempt,fetcher=fetch,hskKeyword=false}={}){
   if(![event?.accountId,event?.subjectId,event?.eventId].every(validId)||!validMessage(message)||typeof key!=="string"||!key.trim()||!validId(attempt))return {status:"uncertain"};
   const {subjectId,platform,channel}=event;
   let path,body,status,version="v2";
@@ -50,11 +50,13 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch,h
   try{
     const r=await fetcher("https://api.zernio.com/"+version+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
     if(!r.ok||r.status!==status){
-      // Narrow Instagram pilot: explicit Meta refusal only. Unknown/consumed
-      // outcomes, other statuses and other accounts retain existing fail-closed behavior.
-      if(hskPilot===true&&platform==="instagram"&&action==="comment-private"&&r.status===400){
+      // Never infer failure from generic HTTP errors. Only explicit provider
+      // non-send or documented Instagram refusal; real V2 envelope remains a live gate.
+      if(hskKeyword===true&&meta.has(platform)&&action==="comment-private"&&r.status===400){
         const d=await r.json();
-        if([2534025,2534066].includes(d?.platformError?.error_subcode)&&d?.details?.privateReplyConsumed!==true&&d?.details?.privateReplyOutcome!=="unknown")
+        const details=d?.details;
+        if(details?.privateReplyConsumed!==true&&details?.privateReplyOutcome!=="unknown"&&
+          (details?.privateReplyOutcome==="not_sent"||(platform==="instagram"&&[2534025,2534066].includes(d?.platformError?.error_subcode))))
           return {status:"definitive-not-sent"};
       }
       return {status:"uncertain",rateLimited:r.status===429};
@@ -78,7 +80,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
   const base=await refresh(event);
   if(!sameEvent(base?.event)||base?.gates?.freshCandidate!==true)return blocked("fresh-context-unverified");
   const plan=planFor({...base.reply,language:event.language,platform:event.platform,channel:event.channel});
-  if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
+  if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack","recover-private-fallback"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
   async function step(action,message,receiptType,original){
     // Re-read exact candidate, cutover, permissions, aggregate usage and opt-out immediately before each reservation.
     const fresh=await refresh(event,{action,previous:original?.status});
@@ -98,7 +100,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
       return blocked("control-or-lease-before-post");
     }
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
-    const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher,hskPilot:plan.hskPilot===true});
+    const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher,hskKeyword:plan.hskKeyword===true});
     let evidence=null;
     if(["receipt-candidate","receipt-unidentified"].includes(sent.status)){
       try{evidence=await verifyReceipt({event,action,receiptId:sent.receiptId,message,attemptStartedAt});}catch{}
@@ -112,15 +114,16 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
     if(settled.status!==status)return {status:"uncertain"};
     return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:confirmedId}:{})};
   }
-  if(plan.action==="recover-private-ack"){
+  if(["recover-private-ack","recover-private-fallback"].includes(plan.action)){
     if(event.channel!=="comment"||!meta.has(event.platform))return blocked("invalid-recovery");
-    const pub=await step("comment-public",plan.message,"private-ack");
-    return {status:pub.status,privateStatus:"verified-sent",publicStatus:pub.status,rateLimited:pub.rateLimited===true};
+    const failure=plan.action==="recover-private-fallback";
+    const pub=await step("comment-public",plan.message,failure?"private-fallback":"private-ack");
+    return {status:pub.status,privateStatus:failure?"definitive-not-sent":"verified-sent",publicStatus:pub.status,rateLimited:pub.rateLimited===true};
   }
   if(plan.action==="private-then-public-draft"){
     const priv=await step("comment-private",plan.privateMessage);
     if(priv.status!=="verified-sent"){
-      if(priv.status==="definitive-not-sent"&&plan.hskPilot===true&&validMessage(plan.publicDefinitiveFallback)){
+      if(priv.status==="definitive-not-sent"&&plan.hskKeyword===true&&validMessage(plan.publicDefinitiveFallback)){
         const pub=await step("comment-public",plan.publicDefinitiveFallback,"private-fallback",priv);
         return {status:pub.status,privateStatus:priv.status,publicStatus:pub.status,warning:priv.warning===true,rateLimited:pub.rateLimited===true};
       }

@@ -1,7 +1,15 @@
-// Recovery only after a previously verified private send; never retry an uncertain POST.
+// Recover a verified private ACK or a definitive HSK non-send fallback; never replay a private POST.
 import {eventIdentity} from "./social-inbox-send.js";
 import {verifiedPrivateAck} from "./social-inbox-intent.js";
 const enc=new TextEncoder();
+const keywordCopy=Object.freeze({
+  ru:{ack:"Отправили ссылку в личные сообщения!",failure:"Не смогли отправить личное сообщение. Ссылку также можно найти в профиле.",public:"Ссылка для скачивания HSK AI — в профиле."},
+  tg:{ack:"Силкаро ба личка фиристодем!",failure:"Ба личка хабар фиристода натавонистем. Силкаро аз профил ҳам гирифта метавонед.",public:"Силкаи боргирии HSK AI дар профил."},
+  uz:{ack:"Havolani shaxsiy xabarga yubordik!",failure:"Shaxsiy xabar yubora olmadik. Havolani profildan ham olishingiz mumkin.",public:"HSK AI ilovasini yuklab olish havolasi profilda."}
+});
+export function hskCommentCopy(context){
+  return context?.event?.channel==="comment"&&typeof context.text==="string"&&context.text.normalize("NFKC").trim().toLowerCase()==="hsk"&&Object.hasOwn(keywordCopy,context.event.language)?keywordCopy[context.event.language]:null;
+}
 const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 async function fingerprint(context,secret){
   const k=await crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
@@ -15,10 +23,12 @@ export async function inspectAckRecovery(db,context,secret,now){
   const publicRow=await db.prepare("SELECT status FROM social_inbox_events WHERE scope=? AND action='comment-public'").bind(scope).first();
   if(publicRow)return {status:"closed"};
   if(!privateRow)return {status:"new"};
-  if(privateRow.status!=="verified-sent"||!hash(privateRow.receipt_digest))return {status:"uncertain"};
+  const copy=hskCommentCopy(context);
+  const failure=privateRow.status==="definitive-not-sent"&&!!copy;
+  if(!failure&&(privateRow.status!=="verified-sent"||!hash(privateRow.receipt_digest)))return {status:"uncertain"};
   const r=await db.prepare("SELECT fingerprint,language,created_at FROM social_inbox_ack_recovery WHERE scope=?").bind(scope).first();
   if(!r||!Number.isSafeInteger(r.created_at)||now<r.created_at||now-r.created_at>72*3600000||r.fingerprint!==await fingerprint(context,secret)||!verifiedPrivateAck(r.language))return {status:"unrecoverable"};
-  return {status:"recover",message:verifiedPrivateAck(r.language)};
+  return failure?{status:"recover-fallback",message:copy.failure}:{status:"recover",message:copy?.ack??verifiedPrivateAck(r.language)};
 }
 export async function prepareAckRecovery(db,context,secret,language,now){
   if(context.event.channel!=="comment"||!verifiedPrivateAck(language))return false;

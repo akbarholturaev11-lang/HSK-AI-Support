@@ -14,9 +14,9 @@ const locator={kind:"comment",subjectId:"post",eventId:"comment"},cid="conv",rec
 const gates={enabled:true,accountVerified:true,nativeOverlapCleared:true,freshCandidate:true,writePermissionVerified:true,afterCutover:true,otherSendersCoordinated:true,publicBudgetVerified:true};
 const page=(data,extra={})=>({data,pagination:{hasMore:false,nextCursor:null},...extra});
 const reply=(d,status=200)=>({ok:true,status,json:async()=>d});
-function fixture(text="HSK",platform="instagram"){
-  const route=platform==="instagram"?ROUTES.find(r=>r.platform==="instagram"&&r.group==="ru-primary"):ROUTES.find(r=>r.platform==="facebook"&&r.language==="ru");
-  const event={accountId:route.accountId,platform,language:"ru",channel:"comment",subjectId:"post",eventId:"comment",providerCommentId:route.accountId+":post:comment"};
+function fixture(text="HSK",platform="instagram",selectedRoute){
+  const route=selectedRoute??(platform==="instagram"?ROUTES.find(r=>r.platform==="instagram"&&r.group==="ru-primary"):ROUTES.find(r=>r.platform==="facebook"&&r.language==="ru"));
+  const event={accountId:route.accountId,platform,language:route.language,channel:"comment",subjectId:"post",eventId:"comment",providerCommentId:route.accountId+":post:comment"};
   const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","008_social_inbox_human.sql","010_social_inbox_account_control.sql","011_social_inbox_ack_recovery.sql","014_social_inbox_policy.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));db.exec("UPDATE social_inbox_control SET paused=0");db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?)").run(route.accountId,now);
   const DB={prepare(q){return {bind(...a){return {async run(){const before=db.prepare("SELECT total_changes() n").get().n;db.prepare(q).run(...a);return {success:true,meta:{changes:db.prepare("SELECT total_changes() n").get().n-before}}},async first(){return db.prepare(q).get(...a)}}}}}};
   const env={DB,SOCIAL_INBOX_EXECUTION_ENABLED:"true",SOCIAL_INBOX_EXACT_READ_ENABLED:"true",SOCIAL_INBOX_HUMAN_CONTROL_ENABLED:"true",SOCIAL_INBOX_EVENT_HMAC_SECRET:secret};
@@ -26,16 +26,18 @@ function fixture(text="HSK",platform="instagram"){
     const url=new URL(u);
     if(o.method==="POST"){
       const body=JSON.parse(o.body);writes.push({url:url.pathname,body});
+      if(url.pathname.startsWith("/v1/inbox/comments/"))return reply({success:true},200);
       if(url.pathname.endsWith("/private-replies")){outgoing.push({id:"dm",accountId:route.accountId,platform,conversationId:cid,direction:"outgoing",message:body.text,createdAt:new Date(now).toISOString(),deliveryStatus:"sent"});return reply({messageId:"dm",platform},201);}
       return reply({id:route.accountId+":post:r",platformCommentId:"r",platform,isReply:true},201);
     }
+    if(url.pathname.startsWith("/v1/inbox/comments/"))return reply({meta:{accountId:route.accountId,postId:"post",platform},pagination:{hasMore:false},comments:[{id:"comment",platform,replyCount:1,replies:[{id:"r",platform,from:{isOwner:true},isHidden:false,message:writes.at(-1).body.message,createdTime:new Date(now).toISOString()}]}]});
     if(url.pathname.endsWith("/messages"))return reply(page(outgoing,{sortApplied:"sent-desc"}));
     if(url.pathname.endsWith("/conversations"))return reply(page([{id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"}],{meta:{accountsQueried:1,accountsFailed:0,failedAccounts:[]}}));
     if(url.pathname.endsWith("/"+cid))return reply({id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"});
     if(url.searchParams.has("parentCommentId"))return reply(page([{id:route.accountId+":post:r",platform,platformCommentId:"r",parentId:"comment",from:{isOwner:true},isHidden:false,message:writes.at(-1).body.text,createdTime:new Date(now).toISOString()}],{meta:{platform,postId:"post"},parentComment:{id:event.providerCommentId}}));
     return reply(page([parent],{meta:{platform,postId:"post"}}));
   };
-  const policy=async c=>({event:c.event,recipientId:c.recipientId,checkedAt:now,optedOut:false,gates,usage:{verified:true,complete:true,month:"2026-12",sent:0,checkedAt:new Date(now).toISOString()},link:"https://hskai.app/download",eligiblePrivateReply:true,conversationVerified:true,conversationId:cid});
+  const policy=async c=>({event:c.event,recipientId:c.recipientId,checkedAt:now,optedOut:false,gates,usage:{verified:true,complete:true,month:"2026-12",sent:0,checkedAt:new Date(now).toISOString()},link:"https://hskai.app/download",eligiblePrivateReply:["instagram","facebook"].includes(platform),conversationVerified:true,conversationId:cid});
   const initial=()=>readExact({route,locator,key,now,fetcher,observeHuman:true});
   return {db,env,parent,writes,initial,args:{route,locator,key,readPolicy:policy,leaseActive:async()=>true,fetcher,clock:()=>now}};
 }
@@ -203,3 +205,38 @@ test("RU Instagram HSK pilot: unknown or consumed private result never claims fa
   await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(attempts,1);
  }
 });
+
+const keywordExpected={
+ ru:{ack:"Отправили ссылку в личные сообщения!",failure:"Не смогли отправить личное сообщение. Ссылку также можно найти в профиле.",public:"Ссылка для скачивания HSK AI — в профиле."},
+ tg:{ack:"Силкаро ба личка фиристодем!",failure:"Ба личка хабар фиристода натавонистем. Силкаро аз профил ҳам гирифта метавонед.",public:"Силкаи боргирии HSK AI дар профил."},
+ uz:{ack:"Havolani shaxsiy xabarga yubordik!",failure:"Shaxsiy xabar yubora olmadik. Havolani profildan ham olishingiz mumkin.",public:"HSK AI ilovasini yuklab olish havolasi profilda."}
+};
+for(const route of ROUTES){
+ const meta=["instagram","facebook"].includes(route.platform);
+ test("All-account HSK success and replay: "+route.group+"/"+route.platform,async()=>{
+  const f=fixture("HSK",route.platform,route),initial=await f.initial();
+  assert.equal(initial.status,"exact-candidate");assert.equal(initial.context.event.accountId,route.accountId);
+  const r=await executeExactCandidate(f.env,{...f.args,initial});
+  assert.equal(r.status,"verified-sent");assert.equal(f.writes.length,meta?2:1);
+  if(meta){assert.equal(r.privateStatus,"verified-sent");assert.match(f.writes[0].body.text,/https:\/\/hskai\.app\/download/);}
+  const last=f.writes.at(-1);
+  assert.equal(last.body.text??last.body.message,keywordExpected[route.language][meta?"ack":"public"]);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,meta?2:1);
+  await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,meta?2:1);
+ });
+ if(meta)test("All-account HSK definitive refusal, delayed public recovery and replay: "+route.group+"/"+route.platform,async()=>{
+  const f=fixture("HSK",route.platform,route),initial=await f.initial();let privateAttempts=0;
+  const fetcher=async(u,o)=>{
+   if(o.method==="POST"&&new URL(u).pathname.endsWith("/private-replies")){
+    privateAttempts++;return {ok:false,status:400,json:async()=>({details:{privateReplyOutcome:"not_sent",privateReplyConsumed:false}})};
+   }
+   return f.args.fetcher(u,o);
+  };
+  const readPolicy=async(c,o)=>{const p=await f.args.readPolicy(c,o);return {...p,gates:{...p.gates,publicBudgetVerified:o.action!=="comment-public"}};};
+  const first=await executeExactCandidate(f.env,{...f.args,initial,fetcher,readPolicy});
+  assert.equal(first.privateStatus,"definitive-not-sent");assert.equal(first.pendingAck,true);assert.equal(privateAttempts,1);assert.equal(f.writes.length,0);
+  const second=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
+  assert.equal(second.privateStatus,"definitive-not-sent");assert.equal(second.publicStatus,"verified-sent");assert.equal(f.writes[0].body.text,keywordExpected[route.language].failure);
+  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(privateAttempts,1);assert.equal(f.writes.length,1);
+ });
+}
