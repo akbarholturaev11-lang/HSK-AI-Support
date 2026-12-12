@@ -49,7 +49,9 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch,h
   const headers={Authorization:"Bearer "+key,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":attempt};
   try{
     const r=await fetcher("https://api.zernio.com/"+version+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
-    if(!r.ok||r.status!==status){
+    // A provider may return either 200 or 201 for a successful write.
+    // The response still has to match the exact action and pass independent readback.
+    if(!r.ok||![200,201].includes(r.status)){
       // Never infer failure from generic HTTP errors. Only explicit provider
       // non-send or documented Instagram refusal; real V2 envelope remains a live gate.
       if(hskKeyword===true&&meta.has(platform)&&action==="comment-private"&&r.status===400){
