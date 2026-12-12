@@ -79,7 +79,7 @@ test("transient exact recheck after actual Gemma draft reuses durable answer wit
  const first=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache,fetcher:async()=>({ok:false,status:429,headers:new Headers({"Retry-After":"600"})})});
  assert.equal(first.retryRead,true);assert.equal(first.retryMs,600000);assert.equal(calls,1);assert.equal(f.writes.length,0);
  const second=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
- assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,2);
+ assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,1);assert.ok(f.writes[0].url.endsWith("/replies"));
 });
 
 test("verified private reply then 429 on public preflight preserves full wait and recovers ACK only",async()=>{
@@ -124,7 +124,7 @@ test("D1 draft persistence failure requeues before reservation and recovers with
  assert.equal(first.retryRead,true);assert.equal(first.reason,"draft-cache-unavailable");assert.equal(calls,1);assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,0);
  f.db.exec("DROP TRIGGER reject_draft");
  const second=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
- assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,2);
+ assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,1);assert.ok(f.writes[0].url.endsWith("/replies"));
 });
 
 test("opt-out committed after fresh policy but before reservation denies every write",async()=>{
