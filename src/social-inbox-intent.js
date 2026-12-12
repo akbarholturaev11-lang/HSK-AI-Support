@@ -127,7 +127,8 @@ export function planSupportDraft({draft,text,platform,channel,eligiblePrivateRep
   const intent=classify(text,language),message=draft.answer;
   if(intent==="skip")return {action:"skip"};
   if(channel==="dm")return eligibleConversation?{intent,action:"dm-draft",message}:{action:"review"};
-  const appRelated=productIntent.has(intent)||!!draft.operatorNotification;
+  // Ordinary questions receive the actual answer where the user asked them.
+  const appRelated=["download","install"].includes(intent)||!!draft.operatorNotification;
   if(appRelated&&metaPlatforms.has(platform)&&eligiblePrivateReply)return {intent,action:"private-then-public-draft",privateMessage:message,publicAfterVerifiedPrivate:copy.ack,publicFallback:platform==="facebook"&&!draft.operatorNotification?message:copy.fallback};
   // Do not post account/payment/technical-case details publicly when private delivery is unavailable.
   if(draft.operatorNotification)return {intent,action:"public-draft",message:copy.fallback};
