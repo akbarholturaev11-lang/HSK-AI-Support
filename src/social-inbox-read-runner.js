@@ -1,4 +1,5 @@
 import {observeFeedback,finishFeedback} from "./social-inbox-feedback.js";
+import {runReceiptRechecks} from "./social-inbox-receipts.js";
 import {scanRecoveryPage} from "./social-inbox-recovery-scan.js";
 import {notifySocialOperator,notifySocialUsageWarning} from "./social-inbox-operator.js";
 import {createDraftCache} from "./social-inbox-draft-cache.js";
@@ -67,7 +68,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
         const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock,draftCache});
         // Persist only coarse safe diagnostic codes in logs, not customer text.
         if(execution.status!=="verified-sent")console.info("social-inbox-result",{account:r.accountId,platform:r.platform,status:execution.status,reason:execution.reason??"receipt-unconfirmed"});
-        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":execution.reason==="policy-unverified"?"policy-pending":execution.retryRead?(execution.retryMs>0?"rate-limited":"retry"):"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true,retryMs:execution.retryMs??result.retryMs};
+        result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":execution.reason==="policy-unverified"?"policy-pending":execution.retryRead?(execution.retryMs>0?"rate-limited":"retry"):"execution-review",candidate:0,execution,diagnosticReason:execution.status==="verified-sent"?null:execution.reason??"receipt-unconfirmed",writeRateLimited:execution.rateLimited===true,retryMs:execution.retryMs??result.retryMs};
         if(execution.warning===true&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
       }
       await alertTask; // settle before releasing the shared lease; failures do not gate the reply.
@@ -162,6 +163,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
     headRead:(r)=>readRoute(env,r,"comments",{clock,fetcher,readPolicy,headOnly:true}),
     drain:()=>drainPendingReads(env,{clock,fetcher,operatorTelegram,readPolicy,start})
   });
+  await runReceiptRechecks(env,{clock,fetcher});
   return {status:"sample-finished"};
 }
 

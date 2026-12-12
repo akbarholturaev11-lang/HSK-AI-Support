@@ -8,7 +8,7 @@ import {draftSocialReply} from "./social-inbox-ai.js";
 import {planSupportDraft} from "./social-inbox-intent.js";
 import {executeReply} from "./social-inbox-send.js";
 import {createInboxStore} from "./social-inbox-store.js";
-import {verifyV2Receipt} from "./social-inbox-receipts.js";
+import {verifyV2Receipt,scheduleReceiptRecheck} from "./social-inbox-receipts.js";
 import {createHumanControl,socialThreadKey} from "./social-inbox-human.js";
 import {routeFor} from "./social-inbox-routes.js";
 import {persistSocialOptout,recipientPolicyKey} from "./social-inbox-policy.js";
@@ -96,6 +96,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       return {event,gates:policy.gates,usage:policy.usage,reply:{text:fresh.context.text,link:policy.link,eligiblePrivateReply:policy.eligiblePrivateReply===true,eligibleConversation:policy.eligibleConversation===true}};
     };
     // Receipt is independently read. Private comment conversation ID must come from a fresh trusted resolver.
+    let verifiedConversationId;
     const verifyReceipt=async args=>{
       let conversationId;
       if(args.action==="comment-private"){
@@ -105,11 +106,12 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
         conversationId=receiptPolicy.conversationVerified===true?receiptPolicy.conversationId:
           await resolvePrivateConversation({event,recipientId:context.recipientId,key,fetcher:trackedFetch});
         if(!conversationId||!await leaseActive())return null;
+        verifiedConversationId=conversationId;
       }
       return verifyV2Receipt({...args,key,fetcher:trackedFetch,recipientId:context.recipientId,conversationId,now:clock()});
     };
     const recipientKey=await recipientPolicyKey(event,context.recipientId,secret);
-    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:priv=>retryMs===0&&!privateReceiptPolicyDenied&&(!!copy||privateReceiptPolicyValid||(event.platform==="facebook"&&priv.accepted===false))});
+    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,deferReceipt:args=>scheduleReceiptRecheck(env,{...args,recipientId:context.recipientId,conversationId:verifiedConversationId,now:clock()}),fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:priv=>retryMs===0&&!privateReceiptPolicyDenied&&(!!copy||privateReceiptPolicyValid||(event.platform==="facebook"&&priv.accepted===false))});
     // Requeue a proven private outcome only when the public action was not reserved.
     const pendingAck=["verified-sent","definitive-not-sent","uncertain"].includes(result.privateStatus)&&result.publicStatus!=="verified-sent"&&["recover","recover-fallback","recover-neutral"].includes((await inspectAckRecovery(env.DB,context,secret,clock())).status);
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";

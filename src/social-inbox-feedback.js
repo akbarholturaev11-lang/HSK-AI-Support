@@ -10,6 +10,7 @@ const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const topics=new Set(["unknown","download","install","pricing","product","positive","education-review","price-objection","technical-issue","private-payment-account","payments","subscriptions","accounts","android","pwa","telegram","general"]);
 const statuses=new Set(["exact-candidate","answered","superseded","skipped","human-paused","opted-out","reply-verified","execution-review","ack-pending","policy-pending","partial","schema","permission","rate-limited","retry","not-found","debounce-wait","cooldown","disabled","unknown"]);
 const status=x=>statuses.has(x)?x:"unknown";
+const diagnosticCodes=new Set(["receipt-unconfirmed","invalid-or-untrusted","human-paused","human-control-unavailable","unsafe-input","free-budget-unverified","budget-or-duplicate","knowledge-unavailable","answer-unverified","no-meaningful-answer","draft-review","clarification-needed","policy-unverified","fresh-context-unverified","draft-changed","execution-unavailable","execution-unverified","exact-candidate-required","context-scope","lease-expired","account-paused","conversation-ineligible","draft-cache-unavailable","no-safe-plan","recovery-state-unavailable","reservation-denied","lease-expired-before-reservation","control-or-lease-before-post","prior-uncertain","prior-verified-sent","prior-reserved","prior-definitive-not-sent"]);
 export function feedbackTopic(context,defaultLanguage){
  if(typeof context?.text!=="string"||!context.text.trim()||context.text.length>600)return {topic:"unknown",language:defaultLanguage};
  const l=detectReplyLanguage(defaultLanguage==="tg"?"tj":defaultLanguage,context.text),language=l==="tj"?"tg":l;
@@ -41,7 +42,13 @@ export async function finishFeedback(env,{item,result,now}={}){
  try{
   const r=await env.DB.prepare(`UPDATE social_inbox_feedback SET outcome=?,observed_at=? WHERE event_key=? AND observed_at<=?
    AND EXISTS(SELECT 1 FROM social_inbox_pending p WHERE p.event_key=social_inbox_feedback.event_key AND p.status='leased' AND p.lease_token=? AND p.lease_until>?)`).bind(status(result?.status),now,item.event_key,now,item.lease_token,now).run();
-  return r?.success===true&&r.meta?.changes===1;
+  if(r?.success===true&&r.meta?.changes===1){
+    try{await env.DB.prepare(`UPDATE social_inbox_feedback SET diagnostic_reason=? WHERE event_key=? AND observed_at=?
+      AND EXISTS(SELECT 1 FROM social_inbox_pending p WHERE p.event_key=social_inbox_feedback.event_key AND p.status='leased' AND p.lease_token=? AND p.lease_until>?)`)
+      .bind(diagnosticCodes.has(result?.diagnosticReason)?result.diagnosticReason:null,item.event_key,now,item.lease_token,now).run();}catch{}
+    return true;
+  }
+  return false;
  }catch{return false;}
 }
 export async function buildFeedbackReport(db,{endAt,days=1}={}){

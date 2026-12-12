@@ -14,6 +14,7 @@ async function digest(secret,parts){
   const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
   return hex(await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify(parts))));
 }
+export async function receiptDigestFor(event,action,receiptId,secret){return digest(secret,["receipt",event.accountId,action,receiptId]);}
 export async function eventIdentity(event,action,secret){
   const tuple=[event.accountId,event.subjectId,event.eventId];
   if(!tuple.every(validId))throw Error("invalid inbox event");
@@ -72,7 +73,7 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch,h
   }catch{return {status:"uncertain"};}
 }
 // Only server-side callbacks are accepted. No external user-supplied gates or raw provider results in output.
-export async function executeReply({event,recipientKey,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true,canPublicFallback=()=>false}={}){
+export async function executeReply({event,recipientKey,store,secret,key,refresh,verifyReceipt,planFor=reply=>planReply(reply),fetcher=fetch,clock=Date.now,enabled=false,leaseActive=async()=>true,canPublicFallback=()=>false,deferReceipt=async()=>false}={}){
   if(enabled!==true||!store?.reserve||!store?.settle||typeof refresh!=="function"||typeof verifyReceipt!=="function"||typeof planFor!=="function"||
      !event||![event.accountId,event.subjectId,event.eventId].every(validId))return blocked("runtime-unverified");
   if(!publicPlatforms.has(event.platform)||!["comment","dm"].includes(event.channel)||typeof key!=="string"||!key.trim()||
@@ -111,9 +112,13 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
     const unidentified=sent.status==="receipt-unidentified"&&action==="comment-public"&&["tiktok","youtube"].includes(event.platform);
     const ok=evidence?.verified===true&&evidence.status==="verified-sent"&&(unidentified?matchesReplyId(confirmedId,event):confirmedId===sent.receiptId)&&sameEvent(evidence.event)&&evidence.action===action;
     const status=ok?"verified-sent":sent.status==="definitive-not-sent"?"definitive-not-sent":"uncertain";
-    const receiptDigest=ok?await digest(secret,["receipt",event.accountId,action,confirmedId]):undefined;
+    const receiptDigest=ok?await receiptDigestFor(event,action,confirmedId,secret):undefined;
     const settled=await store.settle({id:ids.id,attempt:r.attempt,status,verified:ok||status==="definitive-not-sent",receiptDigest});
     if(settled.status!==status)return {status:"uncertain"};
+    // Accepted but unconfirmed: schedule a GET-only check, never another POST.
+    if(status==="uncertain"&&["receipt-candidate","receipt-unidentified"].includes(sent.status)){
+      try{await deferReceipt({event,action,receiptId:sent.receiptId,message,attemptStartedAt,id:ids.id,attempt:r.attempt});}catch{}
+    }
     return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:confirmedId}:{})};
   }
   if(["recover-private-ack","recover-private-fallback","recover-private-neutral"].includes(plan.action)){

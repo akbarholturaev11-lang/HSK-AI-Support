@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyV2Receipt} from "../src/social-inbox-receipts.js";
+import {verifyV2Receipt,scheduleReceiptRecheck,runReceiptRechecks} from "../src/social-inbox-receipts.js";
+import {eventIdentity} from "../src/social-inbox-send.js";
+import {ROUTES} from "../src/social-inbox-routes.js";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
 const now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now).toISOString();
 const event={accountId:"account",subjectId:"post/a",eventId:"c",providerCommentId:"account:post%2Fa:c",platform:"instagram",channel:"comment",language:"ru"};
 const receiptId="account:post%2Fa:r",message="test",base={event,action:"comment-public",receiptId,message,key:"fake",attemptStartedAt:now-1000,now};
@@ -59,4 +63,35 @@ test("nested TikTok receipt requires exact parent, never a sibling owner's reply
  assert.equal((await verifyV2Receipt({...args,fetcher:async()=>response(body)})).verified,true);
  const wrong={...body,comments:[{...root,replies:[{...target,replies:[{...owner,parentId:"c"}]}]}]};
  assert.equal((await verifyV2Receipt({...args,fetcher:async()=>response(wrong)})).verified,false);
+});
+
+test("accepted uncertain receipt rechecks after cache window, only GET, exact bound evidence, no plaintext",async()=>{
+ const route=ROUTES.find(r=>r.platform==="youtube"&&r.language==="ru"),secret="test-only-secret-32-byte-minimum-value";
+ const e={accountId:route.accountId,platform:route.platform,language:route.language,subjectId:"video",eventId:"c",providerCommentId:route.accountId+":video:c",channel:"comment"};
+ const db=new DatabaseSync(":memory:");
+ for(const name of ["003_social_inbox.sql","004_social_inbox_ingress.sql","005_social_inbox_read_health.sql","010_social_inbox_account_control.sql","015_social_inbox_feedback.sql","017_social_inbox_receipt_recheck.sql"])db.exec(readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ db.exec("UPDATE social_inbox_control SET paused=0");
+ db.prepare("INSERT INTO social_inbox_account_control VALUES(?,0,?)").run(route.accountId,now);
+ const ids=await eventIdentity(e,"comment-public",secret);
+ db.prepare("INSERT INTO social_inbox_events(id,scope,action,status,attempt,month,reserved_at) VALUES(?,?,?,'uncertain',?,?,?)").run(ids.id,ids.scope,"comment-public","attempt","2026-12",now);
+ const DB={prepare(q){return {bind(...a){return {async first(){return db.prepare(q).get(...a)},async all(){return {success:true,results:db.prepare(q).all(...a)}},async run(){return {success:true,meta:{changes:Number(db.prepare(q).run(...a).changes)}}}}}}}};
+ const env={DB,SOCIAL_INBOX_EXECUTION_ENABLED:"true",SOCIAL_INBOX_READ_ENABLED:"true",SOCIAL_INBOX_V2_READ_ACCOUNT_IDS:route.accountId,SOCIAL_INBOX_LOCATOR_KEY:"a".repeat(64),SOCIAL_INBOX_EVENT_HMAC_SECRET:secret,ZERNIO_RU_API_KEY:"fake"};
+ const args={event:e,action:"comment-public",message:"expected private test content",attemptStartedAt:now,id:ids.id,attempt:"attempt",now};
+ assert.equal(await scheduleReceiptRecheck(env,{...args,id:"f".repeat(64)}),false);
+ assert.equal(await scheduleReceiptRecheck(env,args),true);
+ assert.equal(await scheduleReceiptRecheck(env,args),false);
+ assert.ok(!JSON.stringify(db.prepare("SELECT * FROM social_inbox_receipt_recheck").all()).includes(args.message));
+ let reads=0,atTime=now+11*60000,visible=false;
+ const fetcher=async(u,o)=>{
+  reads++;assert.equal(o.method,"GET");assert.equal(u.searchParams.get("view"),"full");
+  return response({meta:{accountId:e.accountId,postId:e.subjectId,platform:e.platform},pagination:{hasMore:false},comments:[{id:"c",platform:e.platform,replyCount:1,replies:[{id:"r",platform:e.platform,parentId:"c",from:{isOwner:true},message:visible?args.message:"wrong",createdTime:new Date(now+1000).toISOString()}]}]});
+ };
+ assert.deepEqual(await runReceiptRechecks(env,{clock:()=>now,fetcher}),{checked:0,verified:0});assert.equal(reads,0);
+ assert.deepEqual(await runReceiptRechecks(env,{clock:()=>atTime,fetcher}),{checked:1,verified:0});
+ assert.equal(db.prepare("SELECT status FROM social_inbox_events").get().status,"uncertain");
+ visible=true;atTime+=300000;
+ assert.deepEqual(await runReceiptRechecks(env,{clock:()=>atTime,fetcher}),{checked:1,verified:1});
+ assert.equal(db.prepare("SELECT status FROM social_inbox_events").get().status,"verified-sent");
+ assert.equal(db.prepare("SELECT count(*) n FROM social_inbox_receipt_recheck").get().n,0);
+ assert.equal(reads,2);
 });

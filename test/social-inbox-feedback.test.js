@@ -7,7 +7,7 @@ import {eventIdentity} from "../src/social-inbox-send.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),end=Date.parse("2026-12-11T00:00:00Z"),secret="test-only-secret-32-byte-minimum-value",locator={kind:"comment",subjectId:"post",eventId:"comment"},event={accountId:route.accountId,platform:route.platform,language:route.language,channel:"comment",subjectId:locator.subjectId,eventId:locator.eventId};
 function fixture(){
- const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","004_social_inbox_ingress.sql","007_social_inbox_ai_budget.sql","015_social_inbox_feedback.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
+ const db=new DatabaseSync(":memory:");for(const p of ["003_social_inbox.sql","004_social_inbox_ingress.sql","007_social_inbox_ai_budget.sql","015_social_inbox_feedback.sql","017_social_inbox_receipt_recheck.sql"])db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
  const DB={prepare(q){return{bind(...a){return{async run(){return {success:true,meta:{changes:Number(db.prepare(q).run(...a).changes)}}},async first(){return db.prepare(q).get(...a)},async all(){return {success:true,results:db.prepare(q).all(...a)}}}}}}};
  const writes=[];const env={DB,SOCIAL_INBOX_FEEDBACK_ENABLED:"true",SOCIAL_INBOX_EVENT_HMAC_SECRET:secret,KB:{async put(key,body){writes.push({key,report:JSON.parse(body)});}}};
  const item={event_key:"a".repeat(64),account_id:route.accountId,lease_token:"lease"};
@@ -29,4 +29,12 @@ test("feedback completion belongs only to exact active lease; late old worker ca
  f.db.exec("UPDATE social_inbox_pending SET status='done',lease_token=NULL,lease_until=NULL");
  assert.equal(await finishFeedback(f.env,{item:old,result:{status:"retry"},now:now+3000}),false);
  assert.equal(f.db.prepare("SELECT outcome FROM social_inbox_feedback").get().outcome,"reply-verified");
+});
+
+test("diagnostic stores only approved categorical cause, never arbitrary content",async()=>{
+ const f=fixture();await observeFeedback(f.env,f.args);
+ await finishFeedback(f.env,{item:f.args.item,result:{status:"execution-review",diagnosticReason:"answer-unverified"},now});
+ assert.equal(f.db.prepare("SELECT diagnostic_reason FROM social_inbox_feedback").get().diagnostic_reason,"answer-unverified");
+ await finishFeedback(f.env,{item:f.args.item,result:{status:"execution-review",diagnosticReason:"private customer text"},now});
+ assert.equal(f.db.prepare("SELECT diagnostic_reason FROM social_inbox_feedback").get().diagnostic_reason,null);
 });
