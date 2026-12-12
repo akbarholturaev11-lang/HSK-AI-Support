@@ -6,7 +6,7 @@ const now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString()
 const key="a".repeat(64),row={event_key:"b".repeat(64),account_id:"account",event_type:"comment.received",occurred_at:now};
 const loc={kind:"comment",subjectId:"post/a",eventId:"comment"};
 test("signed payload locator contains technical IDs only; ciphertext bound to row",async()=>{const x=locatorFromWebhook({event:"comment.received",comment:{id:"comment",platformPostId:"post/a",platform:"instagram",text:"private",author:{id:"user"}}},route);assert.deepEqual(x,loc);const c=await sealLocator(x,row,key);assert.ok(!c.includes("comment"));assert.deepEqual(await openLocator(c,row,key),loc);await assert.rejects(openLocator(c,{...row,account_id:"foreign"},key));await assert.rejects(openLocator(c,row,"c".repeat(64)));});
-test("own, ad and nested comment skip; malformed direction cannot enter",()=>{for(const c of [{author:{isOwnAccount:true}},{ad:{}},{isReply:true}])assert.equal(locatorFromWebhook({event:"comment.received",comment:c},route).kind,"skip");assert.equal(locatorFromWebhook({event:"message.received",message:{platform:"instagram",direction:"outgoing",conversationId:"c",platformMessageId:"m"},conversation:{id:"c"}},route),null);});
+test("own and ad skip; legitimate nested comment enters exact read",()=>{for(const c of [{author:{isOwnAccount:true}},{ad:{}}])assert.equal(locatorFromWebhook({event:"comment.received",comment:c},route).kind,"skip");assert.deepEqual(locatorFromWebhook({event:"comment.received",comment:{id:"comment",platformPostId:"post/a",platform:"instagram",isReply:true}},route),loc);assert.equal(locatorFromWebhook({event:"message.received",message:{platform:"instagram",direction:"outgoing",conversationId:"c",platformMessageId:"m"},conversation:{id:"c"}},route),null);});
 const page=(data,meta={})=>({data,pagination:{hasMore:false,nextCursor:null},...meta});
 const reply=x=>({ok:true,status:200,json:async()=>x});
 const comment={id:"account:post%2Fa:comment",platformCommentId:"comment",platform:"instagram",createdTime:at,from:{id:"author",isOwner:false},canReply:true,isHidden:false,replyCount:0,replies:[],message:"HSK"};
@@ -25,3 +25,23 @@ test("large comment list uses exact scoped parent and full child proof within fo
 test("large post fallback refuses foreign parent, incomplete replies or unverified child ownership",async()=>{for(const patch of [{parentComment:{...comment,id:"other:post%2Fa:comment"}},{parentComment:{...comment,replyCount:1}},{pagination:{hasMore:true,nextCursor:"next"}}]){let n=0;const r=await readExact({route,locator:loc,key:"fake",now,fetcher:async u=>reply(u.searchParams.has("parentCommentId")?page([],{meta:{platform:"instagram",postId:"post/a"},parentComment:comment,...patch}):page([],{meta:{platform:"instagram",postId:"post/a"},pagination:{hasMore:true,nextCursor:"c"+(++n)}}))});assert.equal(r.candidate,0);}});
 test("long DM newest prefix can prove full human safety window without reading older history",async()=>{const old={...m,id:"old",createdAt:new Date(now-73*3600000).toISOString()};let calls=0;const r=await readExact({route,locator:dm,key:"fake",now,observeHuman:true,fetcher:async u=>{calls++;return reply(u.pathname.endsWith("/messages")?page([m,old],{sortApplied:"sent-desc",pagination:{hasMore:true,nextCursor:"older"}}):conv);}});assert.equal(r.status,"exact-candidate");assert.equal(calls,2);});
 test("long DM partial window, out-of-order pages and missing latest proof stay blocked",async()=>{for(const rows of [[m],[{...m,id:"old",createdAt:new Date(now-73*3600000).toISOString()},m]]){let n=0;const r=await readExact({route,locator:dm,key:"fake",now,observeHuman:true,fetcher:async u=>reply(u.pathname.endsWith("/messages")?page(rows,{sortApplied:"sent-desc",pagination:{hasMore:true,nextCursor:"p"+(++n)}}):conv)});assert.equal(r.candidate,0);}});
+
+test("nested follow-up on an already answered root is its own exact candidate, with scoped history",async()=>{
+ const root={...comment,createdTime:new Date(now-30000).toISOString(),replyCount:2};
+ const own={...comment,id:"account:post%2Fa:owner",platformCommentId:"owner",parentId:root.id,from:{id:"page",isOwner:true},createdTime:new Date(now-20000).toISOString(),message:"Ссылка в профиле."};
+ const next={...comment,id:"account:post%2Fa:next",platformCommentId:"next",parentId:root.id,message:"А приложение бесплатное?"};
+ root.replies=[own,next];
+ const readNext=async(row,extra={})=>readExact({route,locator:{...loc,eventId:"next"},key:"fake",now,fetcher:async()=>reply(page([row],{meta:{platform:"instagram",postId:"post/a"},...extra}))});
+ const r=await readNext(root);
+ assert.equal(r.status,"exact-candidate");assert.equal(r.context.event.eventId,"next");assert.equal(r.context.text,next.message);
+ assert.deepEqual(r.context.history,[{role:"user",content:"HSK"},{role:"assistant",content:"Ссылка в профиле."}]);
+ for(const bad of [{...next,from:{id:"page",isOwner:true}},{...next,id:"foreign:post%2Fa:next"},{...next,parentId:"foreign"},{...next,replyCount:1,replies:[{from:{isOwner:true}}]}]){
+  assert.equal((await readNext({...root,replies:[own,bad]})).candidate,0);
+ }
+});
+test("exact nested parent lookup can recover a webhook target not shown inline",async()=>{
+ const nested={...comment,id:"account:post%2Fa:next",platformCommentId:"next",parentId:comment.id,message:"А приложение бесплатное?"};
+ let calls=0;
+ const r=await readExact({route,locator:{...loc,eventId:"next"},key:"fake",now,fetcher:async u=>{calls++;return reply(u.searchParams.has("parentCommentId")?page([],{meta:{platform:"instagram",postId:"post/a"},parentComment:nested}):page([comment],{meta:{platform:"instagram",postId:"post/a"}}));}});
+ assert.equal(r.status,"exact-candidate");assert.equal(r.context.event.eventId,"next");assert.equal(calls,2);
+});
