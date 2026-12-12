@@ -10,12 +10,13 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
   const unidentified=receiptId===undefined&&action==="comment-public"&&event?.channel==="comment"&&["tiktok","youtube"].includes(event.platform);
   if(!event||![event.accountId,event.subjectId,event.eventId].every(id)||(!unidentified&&!id(receiptId))||typeof message!=="string"||!message.trim()||typeof key!=="string"||!key.trim()||!Number.isSafeInteger(attemptStartedAt)||!Number.isSafeInteger(now)||now<attemptStartedAt||now-attemptStartedAt>15*60000)return uncertain();
   const recent=t=>Number.isFinite(date(t))&&date(t)>=attemptStartedAt-5000&&date(t)<=now+5000;
-  let requests=0;
+  let requests=0,rateLimited=false;
   async function get(path,q={}){
     if(++requests>4)throw Error("receipt read budget");
     const u=new URL("https://api.zernio.com/v2"+path);
     for(const [k,v] of Object.entries(q))u.searchParams.set(k,String(v));
     const r=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});
+    if(r.status===429)rateLimited=true;
     if(!r.ok)throw Error("receipt read unavailable");
     return r.json();
   }
@@ -86,9 +87,24 @@ export async function verifyV2Receipt({event,action,receiptId,message,key,attemp
       if(!id(cid)||!id(recipientId))return uncertain();
       const c=await get("/conversations/"+encodeURIComponent(cid));
       if(!scope(c,event)||c.id!==cid||c.participantId!==recipientId||c.status!=="active")return uncertain();
-      found=await find("/conversations/"+encodeURIComponent(cid)+"/messages",{sort:"sent-desc"},
-        d=>d.sortApplied==="sent-desc"&&d.data.every(r=>scope(r,event)&&r.conversationId===cid),
-        r=>r.direction==="outgoing"&&r.message===message&&r.isDeleted!==true&&!r.contentNotRetained&&!r.deliveryError&&!r.attachments?.length&&sentStatuses.has(r.deliveryStatus)&&recent(r.createdAt),{exactOnly:true});
+      const positive=r=>r.direction==="outgoing"&&r.message===message&&r.isDeleted!==true&&!r.contentNotRetained&&!r.deliveryError&&!r.attachments?.length&&sentStatuses.has(r.deliveryStatus)&&recent(r.createdAt);
+      // The exact scoped V2 conversation was verified above. V1 exposes the
+      // independently observed live Meta message ledger with a different envelope.
+      // Read only: never repeat a POST or treat absent delivery status as success.
+      try{found=await find("/conversations/"+encodeURIComponent(cid)+"/messages",{sort:"sent-desc"},
+        d=>d.sortApplied==="sent-desc"&&d.data.every(r=>scope(r,event)&&r.conversationId===cid),positive,{exactOnly:true});}catch{}
+      if(!found&&!rateLimited){
+        const u=new URL("https://api.zernio.com/v1/inbox/conversations/"+encodeURIComponent(cid)+"/messages");
+        u.searchParams.set("accountId",event.accountId);u.searchParams.set("sortOrder","desc");u.searchParams.set("limit","100");
+        const response=await fetcher(u,{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(4000)});
+        if(response.ok){
+          const d=await response.json(),rows=d?.messages;
+          if(Array.isArray(rows)&&rows.length<=100&&rows.every(r=>id(r.id)&&scope(r,event)&&r.conversationId===cid)&&new Set(rows.map(r=>r.id)).size===rows.length){
+            const exact=rows.filter(r=>r.id===receiptId);
+            if(exact.length===1&&positive(exact[0]))found=exact[0];
+          }
+        }
+      }
     }else return uncertain();
     return found?{status:"verified-sent",verified:true,event,action,receiptId}:uncertain();
   }catch{return uncertain();}
