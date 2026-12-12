@@ -46,7 +46,7 @@ test("missing policy or lease, disabled runtime and stale/opted-out proof never 
 test("source changes or owner pause block stale draft",async()=>{const f=fixture(),initial=await f.initial();f.parent.message="Changed";await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,0);f.parent.message="HSK";const thread=await socialThreadKey(event,secret);await createHumanControl(f.env.DB).observeHuman(thread,now);await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,0);});
 test("invalid private receipt policy prevents false public ACK",async()=>{const f=fixture(),initial=await f.initial();const r=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>({...await f.args.readPolicy(c),optedOut:o.stage==="receipt"})});assert.equal(r.privateStatus,"uncertain");assert.equal(f.writes.length,1);});
 test("selected price objection keeps operator intent independent from reply",async()=>{const f=fixture("Почему так дорого?"),initial=await f.initial();const r=await executeExactCandidate(f.env,{...f.args,initial});assert.equal(r.status,"verified-sent");assert.equal(r.operatorNotification.category,"price-objection");assert.equal(f.writes.length,2);assert.ok(!JSON.stringify(r).includes("recipient"));});
-test("AI drafts route to private for product questions and DM only when eligible; educational replies public",()=>{const draft={status:"ai-draft",language:"ru",answer:"В приложении есть уроки."},base={draft,platform:"instagram",channel:"comment",text:"Какие уроки в приложении?",eligiblePrivateReply:true};assert.equal(planSupportDraft(base).action,"private-then-public-draft");assert.equal(planSupportDraft({...base,eligiblePrivateReply:false}).action,"public-draft");assert.equal(planSupportDraft({...base,channel:"dm"}).action,"review");assert.equal(planSupportDraft({...base,channel:"dm",eligibleConversation:true}).message,draft.answer);assert.equal(planSupportDraft({...base,text:"Как произносится слово?"}).message,draft.answer);});
+test("ordinary AI product questions receive public answers and DM replies remain eligible",()=>{const draft={status:"ai-draft",language:"ru",answer:"В приложении есть уроки."},base={draft,platform:"instagram",channel:"comment",text:"Какие уроки в приложении?",eligiblePrivateReply:true};assert.equal(planSupportDraft(base).action,"public-draft");assert.equal(planSupportDraft(base).message,draft.answer);assert.equal(planSupportDraft({...base,text:"Как скачать приложение?"}).action,"private-then-public-draft");assert.equal(planSupportDraft({...base,eligiblePrivateReply:false}).action,"public-draft");assert.equal(planSupportDraft({...base,channel:"dm"}).action,"review");assert.equal(planSupportDraft({...base,channel:"dm",eligibleConversation:true}).message,draft.answer);assert.equal(planSupportDraft({...base,text:"Как произносится слово?"}).message,draft.answer);});
 
 test("account paused or absent blocks composed execution even with valid policy",async()=>{const f=fixture(),initial=await f.initial();f.db.exec("UPDATE social_inbox_account_control SET paused=1");assert.equal((await executeExactCandidate(f.env,{...f.args,initial})).reason,"account-paused");f.db.exec("DELETE FROM social_inbox_account_control");assert.equal((await executeExactCandidate(f.env,{...f.args,initial})).reason,"account-paused");assert.equal(f.writes.length,0);});
 test("account pause after draft blocks atomic reservation",async()=>{const f=fixture(),initial=await f.initial();const r=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>{if(o.action)f.db.exec("UPDATE social_inbox_account_control SET paused=1");return f.args.readPolicy(c,o);}});assert.equal(r.status,"blocked");assert.equal(f.writes.length,0);});
@@ -166,11 +166,12 @@ test("Facebook public fallback remains blocked by rate limit or fresh opt-out",a
  assert.equal(r.privateStatus,"uncertain");assert.notEqual(r.publicStatus,"verified-sent");assert.equal(f.writes.length,0);
  }
 });
-test("Facebook public fallback uses the safe answer, never private support details",()=>{
+test("ordinary Meta questions answer publicly, explicit private support remains private",()=>{
  const draft={status:"ai-draft",language:"ru",answer:"В приложении есть уроки."},base={draft,text:"Какие уроки в приложении?",platform:"facebook",channel:"comment",eligiblePrivateReply:true};
- assert.equal(planSupportDraft(base).publicFallback,draft.answer);
- assert.notEqual(planSupportDraft({...base,draft:{...draft,operatorNotification:{category:"private-payment-account"}}}).publicFallback,draft.answer);
- assert.notEqual(planSupportDraft({...base,platform:"instagram"}).publicFallback,draft.answer);
+ for(const platform of ["facebook","instagram"]){
+  const plan=planSupportDraft({...base,platform});assert.equal(plan.action,"public-draft");assert.equal(plan.message,draft.answer);
+  const privatePlan=planSupportDraft({...base,platform,draft:{...draft,operatorNotification:{category:"private-payment-account"}}});assert.equal(privatePlan.action,"private-then-public-draft");assert.notEqual(privatePlan.publicFallback,draft.answer);
+ }
 });
 
 test("RU Instagram HSK pilot: verified private link and exact public acknowledgement, replay sends neither twice",async()=>{
@@ -254,4 +255,13 @@ test("same person may write HSK again: new comment ID receives new link and publ
  assert.equal(r.status,"verified-sent");assert.equal(f.writes.length,4);
  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,4);
  await executeExactCandidate(f.env,{...f.args,locator:secondLocator,initial:second});assert.equal(f.writes.length,4);
+});
+
+test("live RU free question and localized equivalents get substantive public answers",()=>{
+ for(const [language,text,answer] of [["ru","А приложение бесплатное?","Да, есть бесплатный доступ с ограничениями."],["tg","Барнома ройгон аст?","Бале, дарсҳои ройгон ҳам ҳастанд."],["uz","Ilova bepulmi?","Ha, bepul imkoniyatlar mavjud."]]){
+  for(const platform of ["instagram","facebook"]){
+   const plan=planSupportDraft({draft:{status:"self-service-draft",language,answer},text,platform,channel:"comment",eligiblePrivateReply:true,link:"https://hskai.app/download"});
+   assert.equal(plan.action,"public-draft");assert.equal(plan.message,answer);
+  }
+ }
 });
