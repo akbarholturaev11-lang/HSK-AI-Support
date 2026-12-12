@@ -41,7 +41,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     if(!proofValid(p,context,clock()))return block("policy-unverified");
     if(event.channel==="dm"&&(!meta.has(event.platform)||p.eligibleConversation!==true))return block("conversation-ineligible");
     const recovery=await inspectAckRecovery(env.DB,context,secret,clock());
-    if(!["new","recover","recover-fallback"].includes(recovery.status))return block("prior-"+recovery.status);
+    if(!["new","recover","recover-fallback","recover-neutral"].includes(recovery.status))return block("prior-"+recovery.status);
     let draft=null;
     if(recovery.status==="new"){
       try{draft=draftCache?await draftCache.get(context,p):null;}catch{return {...block("draft-cache-unavailable"),retryRead:true};}
@@ -60,6 +60,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     const plan=(reply)=>{
       if(recovery.status==="recover")return {action:"recover-private-ack",message:recovery.message};
       if(recovery.status==="recover-fallback")return {action:"recover-private-fallback",message:recovery.message};
+      if(recovery.status==="recover-neutral")return {action:"recover-private-neutral",message:recovery.message};
       const base=planSupportDraft({...reply,draft,platform:event.platform,channel:event.channel});
       if(!copy)return base;
       if(base.action==="private-then-public-draft")return {...base,hskKeyword:true,publicAfterVerifiedPrivate:copy.ack,publicDefinitiveFallback:copy.failure,publicFallback:copy.public};
@@ -67,10 +68,10 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       return base;
     };
     const planned=plan({text:context.text,link:p.link,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
-    if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack","recover-private-fallback"].includes(planned.action))return safe(block("no-safe-plan"));
+    if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack","recover-private-fallback","recover-private-neutral"].includes(planned.action))return safe(block("no-safe-plan"));
     if(planned.action==="private-then-public-draft"&&!await prepareAckRecovery(env.DB,context,secret,draft.language,clock()))return safe(block("recovery-state-unavailable"));
     // Re-read the exact source before each action. Never call the AI again to compare plans.
-    let retryMs=0,privateReceiptPolicyValid=false;
+    let retryMs=0,privateReceiptPolicyValid=false,privateReceiptPolicyDenied=false;
     // Observe 429 on every transport stage, including POST, recipient resolver
     // and receipt GET. Preserve uncertainty; never retry a reserved write.
     const trackedFetch=async(...args)=>{
@@ -98,7 +99,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       let conversationId;
       if(args.action==="comment-private"){
         const receiptPolicy=await readPolicy(context,{stage:"receipt",action:args.action,receiptId:args.receiptId});
-        if(!proofValid(receiptPolicy,context,clock())||!await leaseActive())return null;
+        if(!proofValid(receiptPolicy,context,clock())||!await leaseActive()){privateReceiptPolicyDenied=true;return null;}
         privateReceiptPolicyValid=true;
         conversationId=receiptPolicy.conversationVerified===true?receiptPolicy.conversationId:
           await resolvePrivateConversation({event,recipientId:context.recipientId,key,fetcher:trackedFetch});
@@ -107,9 +108,9 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       return verifyV2Receipt({...args,key,fetcher:trackedFetch,recipientId:context.recipientId,conversationId,now:clock()});
     };
     const recipientKey=await recipientPolicyKey(event,context.recipientId,secret);
-    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:priv=>retryMs===0&&(privateReceiptPolicyValid||(event.platform==="facebook"&&priv.accepted===false))});
+    const result=await executeReply({event,recipientKey,store:createInboxStore(env.DB,{requireThreadControl:true,requireAccountControl:true,requireRecipientControl:true}),secret,key,refresh,planFor:plan,verifyReceipt,fetcher:trackedFetch,clock,enabled:true,leaseActive,canPublicFallback:priv=>retryMs===0&&!privateReceiptPolicyDenied&&(!!copy||privateReceiptPolicyValid||(event.platform==="facebook"&&priv.accepted===false))});
     // Requeue a proven private outcome only when the public action was not reserved.
-    const pendingAck=["verified-sent","definitive-not-sent"].includes(result.privateStatus)&&result.publicStatus!=="verified-sent"&&["recover","recover-fallback"].includes((await inspectAckRecovery(env.DB,context,secret,clock())).status);
+    const pendingAck=["verified-sent","definitive-not-sent","uncertain"].includes(result.privateStatus)&&result.publicStatus!=="verified-sent"&&["recover","recover-fallback","recover-neutral"].includes((await inspectAckRecovery(env.DB,context,secret,clock())).status);
     const retryRead=!pendingAck&&result.status==="blocked"&&["fresh-context-unverified","draft-changed"].includes(result.reason)&&result.privateStatus!=="verified-sent";
     return {...safe(result),...(pendingAck?{pendingAck:true}:{}),...(retryRead?{retryRead:true,retryMs}:{}),...(retryMs>0?{retryMs}:{})};
   }catch{return block("execution-unavailable");}

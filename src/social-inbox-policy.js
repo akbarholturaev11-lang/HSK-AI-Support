@@ -44,7 +44,7 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
    // the exact provider history checked by readExact before any response.
    const opt=await db.prepare("SELECT recipient_key FROM social_inbox_optout WHERE recipient_key=?").bind(await recipientPolicyKey(event,context.recipientId,env.SOCIAL_INBOX_EVENT_HMAC_SECRET)).first();
    if(opt)return null;
-   const eligiblePrivateReply=event.channel==="comment"&&meta.has(event.platform)&&a.private_verified===1;
+   let eligiblePrivateReply=event.channel==="comment"&&meta.has(event.platform)&&a.private_verified===1;
    const eligibleConversation=event.channel==="dm"&&meta.has(event.platform)&&a.dm_verified===1;
    const publicVerified=event.channel==="comment"&&a.public_verified===1;
    if(event.channel==="comment"&&!publicVerified||event.channel==="dm"&&!eligibleConversation)return null;
@@ -52,8 +52,10 @@ export function createSocialPolicyReader(env,{clock=Date.now}={}){
    const u=await db.prepare("SELECT month,sent,checked_at,complete,evidence_ref FROM social_inbox_usage_evidence WHERE singleton=1").bind().first();
    const month=new Date(now).toISOString().slice(0,7);
    const usage=u&&reference(u.evidence_ref)&&u.complete===1&&u.month===month&&integer(u.sent)&&u.sent>=0&&integer(u.checked_at)&&now>=u.checked_at&&now-u.checked_at<=SOCIAL_USAGE_MAX_AGE?{verified:true,complete:true,month,sent:u.sent,checkedAt:new Date(u.checked_at).toISOString()}:null;
-   // If private usage is unknown, do not silently change a private-first reply into a public reply.
-   if((eligiblePrivateReply||eligibleConversation)&&!usage)return null;
+   // Private quota applies to private sends, not ordinary public comments.
+   // Keep public assistance available when private sending is temporarily unavailable.
+   if((!usage||usage.sent>=10000)&&eligiblePrivateReply){if(action==="comment-private")return null;eligiblePrivateReply=false;}
+   if(eligibleConversation&&(!usage||usage.sent>=10000))return null;
    // Optional legacy meter is relevant only to an unconfirmed Cloudflare
    // primary at draft time. It must never block OpenRouter or message delivery.
    let aiProof;

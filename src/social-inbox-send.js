@@ -80,7 +80,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
   const base=await refresh(event);
   if(!sameEvent(base?.event)||base?.gates?.freshCandidate!==true)return blocked("fresh-context-unverified");
   const plan=planFor({...base.reply,language:event.language,platform:event.platform,channel:event.channel});
-  if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack","recover-private-fallback"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
+  if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack","recover-private-fallback","recover-private-neutral"].includes(plan.action))return {status:plan.action==="skip"?"skipped":"review"};
   async function step(action,message,receiptType,original){
     // Re-read exact candidate, cutover, permissions, aggregate usage and opt-out immediately before each reservation.
     const fresh=await refresh(event,{action,previous:original?.status});
@@ -114,11 +114,11 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
     if(settled.status!==status)return {status:"uncertain"};
     return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:confirmedId}:{})};
   }
-  if(["recover-private-ack","recover-private-fallback"].includes(plan.action)){
+  if(["recover-private-ack","recover-private-fallback","recover-private-neutral"].includes(plan.action)){
     if(event.channel!=="comment"||!meta.has(event.platform))return blocked("invalid-recovery");
-    const failure=plan.action==="recover-private-fallback";
-    const pub=await step("comment-public",plan.message,failure?"private-fallback":"private-ack");
-    return {status:pub.status,privateStatus:failure?"definitive-not-sent":"verified-sent",publicStatus:pub.status,rateLimited:pub.rateLimited===true};
+    const failure=plan.action==="recover-private-fallback",neutral=plan.action==="recover-private-neutral";
+    const pub=await step("comment-public",plan.message,neutral?"ordinary-public":failure?"private-fallback":"private-ack");
+    return {status:pub.status,privateStatus:neutral?"uncertain":failure?"definitive-not-sent":"verified-sent",publicStatus:pub.status,rateLimited:pub.rateLimited===true};
   }
   if(plan.action==="private-then-public-draft"){
     const priv=await step("comment-private",plan.privateMessage);
@@ -130,7 +130,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
       // A scoped provider acceptance without independent delivery proof is not
       // grounds for "DM sent". A neutral public reply is a different, deduped
       // action, with fresh policy and no additional private send.
-      if(priv.status==="uncertain"&&(priv.accepted||event.platform==="facebook")&&!priv.rateLimited&&canPublicFallback(priv)&&validMessage(plan.publicFallback)){
+      if(priv.status==="uncertain"&&(plan.hskKeyword===true||priv.accepted||event.platform==="facebook")&&!priv.rateLimited&&canPublicFallback(priv)&&validMessage(plan.publicFallback)){
         const pub=await step("comment-public",plan.publicFallback,"ordinary-public",priv);
         return {status:pub.status,privateStatus:priv.status,publicStatus:pub.status,warning:priv.warning===true,rateLimited:pub.rateLimited===true};
       }

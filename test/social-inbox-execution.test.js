@@ -27,19 +27,19 @@ function fixture(text="HSK",platform="instagram",selectedRoute){
     if(o.method==="POST"){
       const body=JSON.parse(o.body);writes.push({url:url.pathname,body});
       if(url.pathname.startsWith("/v1/inbox/comments/"))return reply({success:true},200);
-      if(url.pathname.endsWith("/private-replies")){outgoing.push({id:"dm",accountId:route.accountId,platform,conversationId:cid,direction:"outgoing",message:body.text,createdAt:new Date(now).toISOString(),deliveryStatus:"sent"});return reply({messageId:"dm",platform},201);}
+      if(url.pathname.endsWith("/private-replies")){outgoing.push({id:"dm-"+event.eventId,accountId:route.accountId,platform,conversationId:cid,direction:"outgoing",message:body.text,createdAt:new Date(now).toISOString(),deliveryStatus:"sent"});return reply({messageId:"dm-"+event.eventId,platform},201);}
       return reply({id:route.accountId+":post:r",platformCommentId:"r",platform,isReply:true},201);
     }
     if(url.pathname.startsWith("/v1/inbox/comments/"))return reply({meta:{accountId:route.accountId,postId:"post",platform},pagination:{hasMore:false},comments:[{id:"comment",platform,replyCount:1,replies:[{id:"r",platform,from:{isOwner:true},isHidden:false,message:writes.at(-1).body.message,createdTime:new Date(now).toISOString()}]}]});
     if(url.pathname.endsWith("/messages"))return reply(page(outgoing,{sortApplied:"sent-desc"}));
     if(url.pathname.endsWith("/conversations"))return reply(page([{id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"}],{meta:{accountsQueried:1,accountsFailed:0,failedAccounts:[]}}));
     if(url.pathname.endsWith("/"+cid))return reply({id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"});
-    if(url.searchParams.has("parentCommentId"))return reply(page([{id:route.accountId+":post:r",platform,platformCommentId:"r",parentId:"comment",from:{isOwner:true},isHidden:false,message:writes.at(-1).body.text,createdTime:new Date(now).toISOString()}],{meta:{platform,postId:"post"},parentComment:{id:event.providerCommentId}}));
+    if(url.searchParams.has("parentCommentId"))return reply(page([{id:route.accountId+":post:r",platform,platformCommentId:"r",parentId:event.eventId,from:{isOwner:true},isHidden:false,message:writes.at(-1).body.text,createdTime:new Date(now).toISOString()}],{meta:{platform,postId:"post"},parentComment:{id:event.providerCommentId}}));
     return reply(page([parent],{meta:{platform,postId:"post"}}));
   };
   const policy=async c=>({event:c.event,recipientId:c.recipientId,checkedAt:now,optedOut:false,gates,usage:{verified:true,complete:true,month:"2026-12",sent:0,checkedAt:new Date(now).toISOString()},link:"https://hskai.app/download",eligiblePrivateReply:["instagram","facebook"].includes(platform),conversationVerified:true,conversationId:cid});
   const initial=()=>readExact({route,locator,key,now,fetcher,observeHuman:true});
-  return {db,env,parent,writes,initial,args:{route,locator,key,readPolicy:policy,leaseActive:async()=>true,fetcher,clock:()=>now}};
+  return {db,env,parent,writes,initial,setCommentId(id){event.eventId=id;event.providerCommentId=route.accountId+":post:"+id;parent.id=event.providerCommentId;parent.platformCommentId=id;},args:{route,locator,key,readPolicy:policy,leaseActive:async()=>true,fetcher,clock:()=>now}};
 }
 test("exact GET to template to D1 to actual V2 receipt adapter and public ACK; replay cannot send again",async()=>{const f=fixture();const initial=await f.initial();assert.equal(initial.status,"exact-candidate");const r=await executeExactCandidate(f.env,{...f.args,initial});assert.equal(r.privateStatus,"verified-sent");assert.equal(r.publicStatus,"verified-sent");assert.equal(f.writes.length,2);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,2);await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,2);});
 test("missing policy or lease, disabled runtime and stale/opted-out proof never write",async()=>{const f=fixture(),initial=await f.initial();for(const patch of [{readPolicy:undefined},{leaseActive:async()=>false},{readPolicy:async c=>({...await f.args.readPolicy(c),checkedAt:now-31000})},{readPolicy:async c=>({...await f.args.readPolicy(c),optedOut:true})}])assert.equal((await executeExactCandidate(f.env,{...f.args,initial,...patch})).status,"blocked");assert.equal((await executeExactCandidate({...f.env,SOCIAL_INBOX_EXECUTION_ENABLED:"false"},{...f.args,initial})).status,"blocked");assert.equal(f.writes.length,0);});
@@ -54,7 +54,7 @@ test("account pause after draft blocks atomic reservation",async()=>{const f=fix
 test("private receipt resolves exact native recipient without a pre-supplied conversation",async()=>{const f=fixture(),initial=await f.initial();const r=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>({...await f.args.readPolicy(c,o),conversationVerified:false,conversationId:undefined})});assert.equal(r.privateStatus,"verified-sent");assert.equal(r.publicStatus,"verified-sent");assert.equal(f.writes.length,2);});
 
 test("verified private with blocked public reservation recovers ACK only, without AI or second DM",async()=>{const f=fixture(),initial=await f.initial();const first=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>{const p=await f.args.readPolicy(c,o);return {...p,gates:{...p.gates,publicBudgetVerified:o.action!=="comment-public"}};}});assert.equal(first.privateStatus,"verified-sent");assert.equal(first.pendingAck,true);assert.equal(f.writes.length,1);const second=await executeExactCandidate(f.env,{...f.args,initial});assert.equal(second.publicStatus,"verified-sent");assert.equal(f.writes.length,2);assert.ok(f.writes[1].url.endsWith("/replies"));await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,2);});
-test("uncertain private or public reservation never blindly retried",async()=>{const f=fixture(),initial=await f.initial();await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>({...await f.args.readPolicy(c,o),optedOut:o.stage==="receipt"})});const r=await executeExactCandidate(f.env,{...f.args,initial});assert.equal(r.reason,"prior-uncertain");assert.equal(f.writes.length,1);const g=fixture(),i=await g.initial();await executeExactCandidate(g.env,{...g.args,initial:i,fetcher:async(u,o)=>o.method==="POST"&&String(u).endsWith("/replies")?{ok:false,status:500}:g.args.fetcher(u,o)});assert.equal((await executeExactCandidate(g.env,{...g.args,initial:i})).reason,"prior-closed");assert.equal(g.writes.length,1);});
+test("uncertain private or public reservation never blindly retried",async()=>{const f=fixture(),initial=await f.initial();await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>({...await f.args.readPolicy(c,o),optedOut:o.stage==="receipt"})});const r=await executeExactCandidate(f.env,{...f.args,initial});assert.equal(r.publicStatus,"verified-sent");assert.equal(f.writes.length,2);const g=fixture(),i=await g.initial();await executeExactCandidate(g.env,{...g.args,initial:i,fetcher:async(u,o)=>o.method==="POST"&&String(u).endsWith("/replies")?{ok:false,status:500}:g.args.fetcher(u,o)});assert.equal((await executeExactCandidate(g.env,{...g.args,initial:i})).reason,"prior-closed");assert.equal(g.writes.length,1);});
 test("edited source cannot recover an old acknowledgement",async()=>{const f=fixture(),initial=await f.initial();await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async(c,o)=>{const p=await f.args.readPolicy(c,o);return {...p,gates:{...p.gates,publicBudgetVerified:o.action!=="comment-public"}};}});f.parent.message="Other request";const fresh=await f.initial();assert.equal((await executeExactCandidate(f.env,{...f.args,initial:fresh})).reason,"prior-unrecoverable");assert.equal(f.writes.length,1);});
 
 test("expired execution claim cannot send even after successful reservation",async()=>{const f=fixture(),initial=await f.initial();const original=f.env.DB.prepare.bind(f.env.DB);let expired=false;f.env.DB.prepare=q=>{const stmt=original(q);return {bind(...args){const bound=stmt.bind(...args);if(!q.includes("INSERT INTO social_inbox_events"))return bound;return {...bound,async run(){const r=await bound.run();expired=true;return r;}};}};};await executeExactCandidate(f.env,{...f.args,initial,leaseActive:async()=>!expired});assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT status FROM social_inbox_events").get().status,"definitive-not-sent");});
@@ -99,8 +99,8 @@ test("429 on reserved POST or independent receipt stays uncertain, carries Retry
    return f.args.fetcher(u,o);
   };
   const result=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
-  assert.equal(result.status,"uncertain");assert.equal(result.retryMs,900000);assert.notEqual(result.pendingAck,true);
-  const replay=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(replay.reason,"prior-uncertain");assert.equal(writes,1);
+  assert.equal(result.status,"uncertain");assert.equal(result.retryMs,900000);assert.equal(result.pendingAck,true);
+  const replay=await executeExactCandidate(f.env,{...f.args,initial,fetcher:f.args.fetcher});assert.equal(replay.publicStatus,"verified-sent");assert.equal(writes,1);
  }
 });
 
@@ -197,12 +197,13 @@ test("RU Instagram HSK pilot: explicit private refusal gets one truthful public 
  assert.deepEqual(f.db.prepare("SELECT action,status FROM social_inbox_events ORDER BY action").all().map(row=>[row.action,row.status]),[["comment-private","definitive-not-sent"],["comment-public","verified-sent"]]);
  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,2);
 });
-test("RU Instagram HSK pilot: unknown or consumed private result never claims failure or retries",async()=>{
+test("RU Instagram HSK: unknown or consumed private result gives neutral public guidance without private retry",async()=>{
  for(const details of [{privateReplyConsumed:true},{privateReplyOutcome:"unknown"}]){
   const f=fixture(),initial=await f.initial();let attempts=0;
-  const fetcher=async(u,o)=>{if(o.method==="POST"){attempts++;return {ok:false,status:400,json:async()=>({platformError:{error_subcode:2534066},details})};}return f.args.fetcher(u,o);};
-  const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"not-attempted");
-  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(attempts,1);
+  const fetcher=async(u,o)=>{if(o.method==="POST"&&new URL(u).pathname.endsWith("/private-replies")){attempts++;return {ok:false,status:400,json:async()=>({platformError:{error_subcode:2534066},details})};}return f.args.fetcher(u,o);};
+  const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"verified-sent");
+  assert.equal(f.writes[0].body.text,"Ссылка для скачивания HSK AI — в профиле.");
+  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(attempts,1);assert.equal(f.writes.length,1);
  }
 });
 
@@ -240,3 +241,17 @@ for(const route of ROUTES){
   await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(privateAttempts,1);assert.equal(f.writes.length,1);
  });
 }
+
+test("same person may write HSK again: new comment ID receives new link and public reply; old ID is deduped",async()=>{
+ const f=fixture(),first=await f.initial();
+ assert.equal((await executeExactCandidate(f.env,{...f.args,initial:first})).status,"verified-sent");
+ await executeExactCandidate(f.env,{...f.args,initial:first});assert.equal(f.writes.length,2);
+ f.setCommentId("comment-2");
+ const secondLocator={...locator,eventId:"comment-2"};
+ const second=await readExact({route,locator:secondLocator,key,now,fetcher:f.args.fetcher,observeHuman:true});
+ assert.equal(second.status,"exact-candidate");assert.equal(second.context.recipientId,first.context.recipientId);
+ const r=await executeExactCandidate(f.env,{...f.args,locator:secondLocator,initial:second});
+ assert.equal(r.status,"verified-sent");assert.equal(f.writes.length,4);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,4);
+ await executeExactCandidate(f.env,{...f.args,locator:secondLocator,initial:second});assert.equal(f.writes.length,4);
+});

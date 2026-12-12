@@ -25,10 +25,11 @@ export async function inspectAckRecovery(db,context,secret,now){
   if(!privateRow)return {status:"new"};
   const copy=hskCommentCopy(context);
   const failure=privateRow.status==="definitive-not-sent"&&!!copy;
-  if(!failure&&(privateRow.status!=="verified-sent"||!hash(privateRow.receipt_digest)))return {status:"uncertain"};
+  const neutral=privateRow.status==="uncertain"&&!!copy;
+  if(!failure&&!neutral&&(privateRow.status!=="verified-sent"||!hash(privateRow.receipt_digest)))return {status:"uncertain"};
   const r=await db.prepare("SELECT fingerprint,language,created_at FROM social_inbox_ack_recovery WHERE scope=?").bind(scope).first();
   if(!r||!Number.isSafeInteger(r.created_at)||now<r.created_at||now-r.created_at>72*3600000||r.fingerprint!==await fingerprint(context,secret)||!verifiedPrivateAck(r.language))return {status:"unrecoverable"};
-  return failure?{status:"recover-fallback",message:copy.failure}:{status:"recover",message:copy?.ack??verifiedPrivateAck(r.language)};
+  return failure?{status:"recover-fallback",message:copy.failure}:neutral?{status:"recover-neutral",message:copy.public}:{status:"recover",message:copy?.ack??verifiedPrivateAck(r.language)};
 }
 export async function prepareAckRecovery(db,context,secret,language,now){
   if(context.event.channel!=="comment"||!verifiedPrivateAck(language))return false;
