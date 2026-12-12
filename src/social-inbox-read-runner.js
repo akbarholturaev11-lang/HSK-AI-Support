@@ -151,11 +151,50 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
   if(env.SOCIAL_INBOX_EXACT_READ_ENABLED==="true")await env.DB.prepare("UPDATE social_inbox_pending SET locator_cipher=NULL WHERE event_key IN (SELECT event_key FROM social_inbox_pending WHERE locator_cipher IS NOT NULL AND (status IN ('done','review') OR received_at<?) LIMIT 100)").bind(start-72*3600000).run();
   await drainPendingReads(env,{clock,fetcher,operatorTelegram,readPolicy,start});
   if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
-  // Nominal account sample every 15 min; alternate Meta channels (30 min/channel).
-  for(const r of fallbackRoutes(scheduledTime)){
+  // Give each scheduled route its first turn before spending spare time
+  // on more pages. Process newly discovered work in this invocation if possible.
+  await runFallbackRound({
+    routes:fallbackRoutes(scheduledTime),scheduledTime,start,clock,
+    recovery:env.SOCIAL_INBOX_RECOVERY_ENABLED==="true"&&typeof readPolicy==="function",
+    read:(r,channel)=>readRoute(env,r,channel,{clock,fetcher,readPolicy}),
+    drain:()=>drainPendingReads(env,{clock,fetcher,operatorTelegram,readPolicy,start})
+  });
+  return {status:"sample-finished"};
+}
+
+// Keep the existing cron and credential locks. Two extra cursor steps at most
+// per invocation, only after the first pass, only while time remains. Rotate
+// the extra opportunity across routes instead of always favoring the first.
+export async function runFallbackRound({routes,scheduledTime,start,clock,read,drain,recovery}){
+  const progress=[];let discovered=0;
+  async function visit(r,channel){
+    if(clock()-start>=20000)return null;
+    try{
+      const result=await read(r,channel);
+      if(Number.isSafeInteger(result?.candidate)&&result.candidate>0)discovered+=result.candidate;
+      return result;
+    }catch{return null;}
+  }
+  async function flush(){
+    if(recovery&&discovered>0&&clock()-start<15000){
+      discovered=0;
+      await drain();
+    }
+  }
+  for(const r of routes){
     if(clock()-start>=20000)break;
     const channel=["instagram","facebook"].includes(r.platform)&&Math.floor(scheduledTime/900000)%2===1?"dm":"comments";
-    try{await readRoute(env,r,channel,{clock,fetcher,readPolicy});}catch{}
+    const result=await visit(r,channel);
+    if(recovery&&result?.status==="scan-progress")progress.push({r,channel});
   }
-  return {status:"sample-finished"};
+  await flush();
+  if(recovery&&progress.length){
+    const offset=Math.floor(scheduledTime/900000)%progress.length;
+    const ordered=[...progress.slice(offset),...progress.slice(0,offset)];
+    for(const {r,channel} of ordered.slice(0,2)){
+      if(clock()-start>=20000)break;
+      await visit(r,channel);
+    }
+    await flush();
+  }
 }
