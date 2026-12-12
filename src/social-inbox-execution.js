@@ -54,7 +54,18 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
     }
     const operatorNotification=draft?.operatorNotification;
     const safe=(r)=>({status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.privateStatus?{privateStatus:r.privateStatus}:{}),...(r.publicStatus?{publicStatus:r.publicStatus}:{}),...(r.rateLimited?{rateLimited:true}:{}),...(r.warning?{warning:true}:{}),...(operatorNotification?{operatorNotification}: {})});
-    const plan=(reply)=>recovery.status==="recover"?{action:"recover-private-ack",message:recovery.message}:planSupportDraft({...reply,draft,platform:event.platform,channel:event.channel});
+    // First acceptance scope: one owned RU Instagram account, exact HSK keyword.
+    const hskPilot=route.group==="ru-primary"&&event.platform==="instagram"&&event.channel==="comment"&&context.text.normalize("NFKC").trim().toLowerCase()==="hsk";
+    const pilotAck="Отправили ссылку в личные сообщения!";
+    const pilotFailure="Не смогли отправить личное сообщение. Ссылку также можно найти в профиле.";
+    const plan=(reply)=>{
+      if(recovery.status==="recover")return {action:"recover-private-ack",message:hskPilot?pilotAck:recovery.message};
+      const base=planSupportDraft({...reply,draft,platform:event.platform,channel:event.channel});
+      if(!hskPilot)return base;
+      if(base.action==="private-then-public-draft")return {...base,hskPilot:true,publicAfterVerifiedPrivate:pilotAck,publicDefinitiveFallback:pilotFailure};
+      if(base.action==="public-draft"&&reply.eligiblePrivateReply!==true)return {...base,message:pilotFailure};
+      return base;
+    };
     const planned=plan({text:context.text,link:p.link,eligiblePrivateReply:p.eligiblePrivateReply===true,eligibleConversation:p.eligibleConversation===true});
     if(!["private-then-public-draft","public-draft","dm-draft","recover-private-ack"].includes(planned.action))return safe(block("no-safe-plan"));
     if(planned.action==="private-then-public-draft"&&!await prepareAckRecovery(env.DB,context,secret,draft.language,clock()))return safe(block("recovery-state-unavailable"));

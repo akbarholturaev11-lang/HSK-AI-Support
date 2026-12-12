@@ -29,7 +29,7 @@ function matchesReplyId(id,event){
   if(typeof id!=="string"||id.length>2048)return false;
   try{const a=id.split(":").map(decodeURIComponent);return a.length===3&&a[0]===event.accountId&&a[1]===event.subjectId&&validId(a[2])&&a[2]!==event.eventId;}catch{return false;}
 }
-export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}={}){
+export async function sendOnce({event,action,message,key,attempt,fetcher=fetch,hskPilot=false}={}){
   if(![event?.accountId,event?.subjectId,event?.eventId].every(validId)||!validMessage(message)||typeof key!=="string"||!key.trim()||!validId(attempt))return {status:"uncertain"};
   const {subjectId,platform,channel}=event;
   let path,body,status,version="v2";
@@ -49,7 +49,16 @@ export async function sendOnce({event,action,message,key,attempt,fetcher=fetch}=
   const headers={Authorization:"Bearer "+key,"Content-Type":"application/json",Accept:"application/json","Idempotency-Key":attempt};
   try{
     const r=await fetcher("https://api.zernio.com/"+version+path,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(12000)});
-    if(!r.ok||r.status!==status)return {status:"uncertain",rateLimited:r.status===429};
+    if(!r.ok||r.status!==status){
+      // Narrow Instagram pilot: explicit Meta refusal only. Unknown/consumed
+      // outcomes, other statuses and other accounts retain existing fail-closed behavior.
+      if(hskPilot===true&&platform==="instagram"&&action==="comment-private"&&r.status===400){
+        const d=await r.json();
+        if([2534025,2534066].includes(d?.platformError?.error_subcode)&&d?.details?.privateReplyConsumed!==true&&d?.details?.privateReplyOutcome!=="unknown")
+          return {status:"definitive-not-sent"};
+      }
+      return {status:"uncertain",rateLimited:r.status===429};
+    }
     if(version==="v1")return {status:"receipt-unidentified"};
     const d=await r.json();
     if(action==="comment-private"&&d.platform===platform&&validId(d.messageId))return {status:"receipt-candidate",receiptId:d.messageId};
@@ -89,7 +98,7 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
       return blocked("control-or-lease-before-post");
     }
     // Once reserved, no retry. An exception, timeout or unconfirmed write consumes the reservation.
-    const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher});
+    const sent=await sendOnce({event,action,message,key,attempt:r.attempt,fetcher,hskPilot:plan.hskPilot===true});
     let evidence=null;
     if(["receipt-candidate","receipt-unidentified"].includes(sent.status)){
       try{evidence=await verifyReceipt({event,action,receiptId:sent.receiptId,message,attemptStartedAt});}catch{}
@@ -97,9 +106,9 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
     const confirmedId=evidence?.receiptId;
     const unidentified=sent.status==="receipt-unidentified"&&action==="comment-public"&&["tiktok","youtube"].includes(event.platform);
     const ok=evidence?.verified===true&&evidence.status==="verified-sent"&&(unidentified?matchesReplyId(confirmedId,event):confirmedId===sent.receiptId)&&sameEvent(evidence.event)&&evidence.action===action;
-    const status=ok?"verified-sent":"uncertain";
+    const status=ok?"verified-sent":sent.status==="definitive-not-sent"?"definitive-not-sent":"uncertain";
     const receiptDigest=ok?await digest(secret,["receipt",event.accountId,action,confirmedId]):undefined;
-    const settled=await store.settle({id:ids.id,attempt:r.attempt,status,verified:ok,receiptDigest});
+    const settled=await store.settle({id:ids.id,attempt:r.attempt,status,verified:ok||status==="definitive-not-sent",receiptDigest});
     if(settled.status!==status)return {status:"uncertain"};
     return {status,warning:r.warning===true,rateLimited:sent.rateLimited===true,accepted:sent.status==="receipt-candidate",...(ok?{receiptId:confirmedId}:{})};
   }
@@ -111,6 +120,10 @@ export async function executeReply({event,recipientKey,store,secret,key,refresh,
   if(plan.action==="private-then-public-draft"){
     const priv=await step("comment-private",plan.privateMessage);
     if(priv.status!=="verified-sent"){
+      if(priv.status==="definitive-not-sent"&&plan.hskPilot===true&&validMessage(plan.publicDefinitiveFallback)){
+        const pub=await step("comment-public",plan.publicDefinitiveFallback,"private-fallback",priv);
+        return {status:pub.status,privateStatus:priv.status,publicStatus:pub.status,warning:priv.warning===true,rateLimited:pub.rateLimited===true};
+      }
       // A scoped provider acceptance without independent delivery proof is not
       // grounds for "DM sent". A neutral public reply is a different, deduped
       // action, with fresh policy and no additional private send.

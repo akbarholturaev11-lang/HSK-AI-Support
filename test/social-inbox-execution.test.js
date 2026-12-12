@@ -170,3 +170,36 @@ test("Facebook public fallback uses the safe answer, never private support detai
  assert.notEqual(planSupportDraft({...base,draft:{...draft,operatorNotification:{category:"private-payment-account"}}}).publicFallback,draft.answer);
  assert.notEqual(planSupportDraft({...base,platform:"instagram"}).publicFallback,draft.answer);
 });
+
+test("RU Instagram HSK pilot: verified private link and exact public acknowledgement, replay sends neither twice",async()=>{
+ const f=fixture(),initial=await f.initial();
+ const r=await executeExactCandidate(f.env,{...f.args,initial});
+ assert.equal(r.privateStatus,"verified-sent");assert.equal(r.publicStatus,"verified-sent");
+ assert.equal(f.writes.length,2);assert.match(f.writes[0].body.text,/https:\/\/hskai\.app\/download/);
+ assert.equal(f.writes[1].body.text,"Отправили ссылку в личные сообщения!");
+ await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,2);
+});
+test("RU Instagram HSK pilot: explicit private refusal gets one truthful public fallback",async()=>{
+ const f=fixture(),initial=await f.initial();
+ const fetcher=async(u,o)=>{
+  if(o.method==="POST"&&new URL(u).pathname.endsWith("/private-replies")){
+   f.writes.push({url:new URL(u).pathname,body:JSON.parse(o.body)});
+   return {ok:false,status:400,json:async()=>({platformError:{error_subcode:2534066},details:{privateReplyConsumed:false}})};
+  }
+  return f.args.fetcher(u,o);
+ };
+ const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
+ assert.equal(r.privateStatus,"definitive-not-sent");assert.equal(r.publicStatus,"verified-sent");
+ assert.equal(f.writes.length,2);
+ assert.equal(f.writes[1].body.text,"Не смогли отправить личное сообщение. Ссылку также можно найти в профиле.");
+ assert.deepEqual(f.db.prepare("SELECT action,status FROM social_inbox_events ORDER BY action").all().map(row=>[row.action,row.status]),[["comment-private","definitive-not-sent"],["comment-public","verified-sent"]]);
+ await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,2);
+});
+test("RU Instagram HSK pilot: unknown or consumed private result never claims failure or retries",async()=>{
+ for(const details of [{privateReplyConsumed:true},{privateReplyOutcome:"unknown"}]){
+  const f=fixture(),initial=await f.initial();let attempts=0;
+  const fetcher=async(u,o)=>{if(o.method==="POST"){attempts++;return {ok:false,status:400,json:async()=>({platformError:{error_subcode:2534066},details})};}return f.args.fetcher(u,o);};
+  const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"not-attempted");
+  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(attempts,1);
+ }
+});
