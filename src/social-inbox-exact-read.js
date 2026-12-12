@@ -1,6 +1,7 @@
 import {safeSocialHistory,latestHumanAt} from "./social-inbox-human.js";
 // Exact event -> fresh V2 resource -> in-memory candidate. GET only.
 import {matchesCommentId} from "./social-inbox-send.js";
+import {OWN_COMMENT_HANDLES} from "./social-inbox-routes.js";
 import {classify} from "./social-inbox-intent.js";
 import {isSocialOptout} from "./social-inbox-policy.js";
 import {SOCIAL_DM_QUIET_MS} from "./social-inbox-pending.js";
@@ -20,6 +21,24 @@ export function scopedCommentRows(rows,event){
   }
   for(const row of rows)visit(row,null,[]);
   return found.filter(x=>!ambiguous.has(x.row.id)&&!x.ancestors.some(a=>ambiguous.has(a.id)));
+}
+// Addressing must be explicit for nested conversations. A reply underneath
+// a customer root is not necessarily a reply to our page (flat reply threads).
+// A verified own handle is an alternative, never a display name or substring.
+export function addressedToOwner(entry,route){
+  const c=entry?.row;
+  if(!c||typeof c.message!=="string")return false;
+  const handles=new Set();
+  const configured=OWN_COMMENT_HANDLES[route.accountId];
+  if(configured)handles.add(configured.toLowerCase());
+  for(const a of entry.ancestors??[]){
+    if(a.from?.isOwner===true&&typeof a.from.username==="string"&&/^[\p{L}\p{N}_.-]+$/u.test(a.from.username))handles.add(a.from.username.toLowerCase());
+  }
+  const mentions=[...c.message.normalize("NFKC").matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)/gu)].map(m=>m[1].replace(/[.]+$/,"").toLowerCase());
+  if(mentions.length)return mentions.some(m=>handles.has(m));
+  if(!c.parentId)return true; // top-level on the authenticated owned post
+  const parent=entry.ancestors?.at(-1);
+  return !!parent&&[parent.id,parent.platformCommentId].includes(c.parentId)&&parent.from?.isOwner===true;
 }
 function commentHistory(entry,recipientId,now){
   if(!entry?.row?.parentId||!entry.ancestors.length)return [];
@@ -97,6 +116,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       }
       if(!entry){out.status="not-found";return out;}
       const c=entry.row;
+      if(c.from?.isOwner===false&&!addressedToOwner(entry,route)){out.status="skipped";return out;}
       if(c.from?.isOwner===false&&valid(c.from.id)&&c.isHidden===false&&recent(c.createdTime,72*3600000)&&isSocialOptout(c.message))return {...out,status:"opted-out",optoutRecipient:c.from.id};
       if(c.from?.isOwner===true||c.isHidden===true||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
       if(Array.isArray(c.replies)&&c.replies.some(x=>x.from?.isOwner===true)){out.status="answered";out.answered=1;return out;}

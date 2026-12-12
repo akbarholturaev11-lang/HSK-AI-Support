@@ -72,8 +72,18 @@ test("rejected parent or child cursor resets only checkpoint, retains dedupe and
 test("recovery discovers unanswered customer follow-up under already answered root without queueing owner",async()=>{
  const f=fixture(),p="p",root={...comment(p),replyCount:2};
  const owner={...comment(p),id:route.accountId+":"+p+":owner",platformCommentId:"owner",parentId:root.id,from:{id:"page",isOwner:true}};
- const follow={...comment(p),id:route.accountId+":"+p+":follow",platformCommentId:"follow",parentId:root.id,message:"А приложение бесплатное?"};
- const fetcher=async u=>response(u.pathname.endsWith("/posts")?page([{id:p,...scope}],meta):page([{...root,replies:[owner,follow]}],{platform:route.platform,postId:p}));
+ const follow={...comment(p),id:route.accountId+":"+p+":follow",platformCommentId:"follow",parentId:owner.id,message:"А приложение бесплатное?"};
+ owner.replyCount=1;owner.replies=[follow];root.replyCount=1;
+ const fetcher=async u=>response(u.pathname.endsWith("/posts")?page([{id:p,...scope}],meta):page([{...root,replies:[owner]}],{platform:route.platform,postId:p}));
  const first=await f.run(fetcher);assert.equal(first.candidate,1);assert.equal(first.answered,1);
  assert.equal((await f.run(fetcher)).candidate,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending").get().n,1);
+});
+
+test("recovery never queues unaddressed customer-to-customer conversation even if root has an owner reply",async()=>{
+ const f=fixture(),p="p",root={...comment(p),replyCount:2};
+ const owner={...comment(p),id:route.accountId+":"+p+":owner",platformCommentId:"owner",parentId:root.id,from:{id:"page",isOwner:true}};
+ const other={...comment(p),id:route.accountId+":"+p+":other",platformCommentId:"other",parentId:root.id,message:"Спасибо!"};
+ const fetcher=async u=>response(u.pathname.endsWith("/posts")?page([{id:p,...scope}],meta):page([{...root,replies:[owner,other]}],{platform:route.platform,postId:p}));
+ const result=await f.run(fetcher);assert.equal(result.candidate,0);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending").get().n,0);
 });

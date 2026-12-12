@@ -270,9 +270,10 @@ test("TikTok customer follow-up receives a substantive public answer at its own 
  const route=ROUTES.find(r=>r.platform==="tiktok"&&r.language==="ru"),f=fixture("А приложение бесплатное?","tiktok",route);
  f.env.KB={get:async()=>({json:async()=>({topic:"subscriptions",source_commit:"a".repeat(40),facts:["CURRENT STANDARD FREE limits, owner-confirmed: lesson.start 2/day.","Paid Pro is PRO_ACTIVE only with approved payment."]})})};
  const rootId=route.accountId+":post:root";
- f.parent.parentId=rootId;
+ f.parent.parentId=route.accountId+":post:prior";
  const previous={...f.parent,id:route.accountId+":post:prior",platformCommentId:"prior",parentId:rootId,from:{id:"page",isOwner:true},createdTime:new Date(now-20000).toISOString(),message:"Ссылка для скачивания HSK AI — в профиле."};
- const root={...f.parent,id:rootId,platformCommentId:"root",parentId:null,createdTime:new Date(now-30000).toISOString(),message:"HSK",replyCount:2,replies:[previous,f.parent]};
+ previous.replyCount=1;previous.replies=[f.parent];
+ const root={...f.parent,id:rootId,platformCommentId:"root",parentId:null,createdTime:new Date(now-30000).toISOString(),message:"HSK",replyCount:1,replies:[previous]};
  const fetcher=async(u,o)=>{
   const url=new URL(u);
   if(o.method==="POST"){assert.ok(url.pathname.startsWith("/v1/inbox/comments/"));assert.equal(JSON.parse(o.body).commentId,"comment");return f.args.fetcher(u,o);}

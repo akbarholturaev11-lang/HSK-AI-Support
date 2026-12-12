@@ -1,7 +1,7 @@
 // Bounded rotating recovery scan; no AI or provider writes. Cursor state contains no message text.
 import {enqueueRecovered,exactPendingKey} from "./social-inbox-recovery.js";
 import {isSocialOptout,persistSocialOptout} from "./social-inbox-policy.js";
-import {scopedCommentRows} from "./social-inbox-exact-read.js";
+import {scopedCommentRows,addressedToOwner} from "./social-inbox-exact-read.js";
 const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
 const valid=x=>typeof x==="string"&&x.length>0&&x.length<=1024&&!/[\x00-\x1f]/.test(x)&&x!=="."&&x!=="..";
 const stamp=x=>typeof x==="string"?Date.parse(x):NaN;
@@ -75,7 +75,9 @@ export async function scanRecoveryPage(env,{route,key,channel,now=Date.now(),clo
       entries=[...new Map([...entries,...extra].map(x=>[x.row.id,x])).values()];
     }
    }
-   for(const {row:x} of entries){
+   for(const entry of entries){
+    const x=entry.row;
+    if(x.from?.isOwner===false&&!addressedToOwner(entry,route))continue;
     const t=stamp(x.createdTime);
     if(recentStop(t)&&x.from?.isOwner===false&&valid(x.from.id)&&x.isHidden===false&&isSocialOptout(x.message)){await optedOut(x.from.id);continue;}
     if(!Number.isFinite(t)||x.from?.isOwner===true||x.isHidden!==false||x.canReply!==true)continue;

@@ -28,20 +28,34 @@ test("long DM partial window, out-of-order pages and missing latest proof stay b
 
 test("nested follow-up on an already answered root is its own exact candidate, with scoped history",async()=>{
  const root={...comment,createdTime:new Date(now-30000).toISOString(),replyCount:2};
- const own={...comment,id:"account:post%2Fa:owner",platformCommentId:"owner",parentId:root.id,from:{id:"page",isOwner:true},createdTime:new Date(now-20000).toISOString(),message:"Ссылка в профиле."};
- const next={...comment,id:"account:post%2Fa:next",platformCommentId:"next",parentId:root.id,message:"А приложение бесплатное?"};
- root.replies=[own,next];
+ const own={...comment,id:"account:post%2Fa:owner",platformCommentId:"owner",parentId:root.id,from:{id:"page",isOwner:true},createdTime:new Date(now-20000).toISOString(),message:"Ссылка в профиле.",replyCount:1};
+ const next={...comment,id:"account:post%2Fa:next",platformCommentId:"next",parentId:own.id,message:"А приложение бесплатное?"};
+ own.replies=[next];root.replyCount=1;root.replies=[own];
  const readNext=async(row,extra={})=>readExact({route,locator:{...loc,eventId:"next"},key:"fake",now,fetcher:async()=>reply(page([row],{meta:{platform:"instagram",postId:"post/a"},...extra}))});
  const r=await readNext(root);
  assert.equal(r.status,"exact-candidate");assert.equal(r.context.event.eventId,"next");assert.equal(r.context.text,next.message);
  assert.deepEqual(r.context.history,[{role:"user",content:"HSK"},{role:"assistant",content:"Ссылка в профиле."}]);
  for(const bad of [{...next,from:{id:"page",isOwner:true}},{...next,id:"foreign:post%2Fa:next"},{...next,parentId:"foreign"},{...next,replyCount:1,replies:[{from:{isOwner:true}}]}]){
-  assert.equal((await readNext({...root,replies:[own,bad]})).candidate,0);
+  assert.equal((await readNext({...root,replies:[{...own,replies:[bad]}]})).candidate,0);
  }
 });
-test("exact nested parent lookup can recover a webhook target not shown inline",async()=>{
+test("exact nested target without parent evidence is not addressed; explicit own mention can qualify",async()=>{
  const nested={...comment,id:"account:post%2Fa:next",platformCommentId:"next",parentId:comment.id,message:"А приложение бесплатное?"};
  let calls=0;
  const r=await readExact({route,locator:{...loc,eventId:"next"},key:"fake",now,fetcher:async u=>{calls++;return reply(u.searchParams.has("parentCommentId")?page([],{meta:{platform:"instagram",postId:"post/a"},parentComment:nested}):page([comment],{meta:{platform:"instagram",postId:"post/a"}}));}});
- assert.equal(r.status,"exact-candidate");assert.equal(r.context.event.eventId,"next");assert.equal(calls,2);
+ assert.equal(r.status,"skipped");assert.equal(r.candidate,0);assert.equal(calls,2);
+});
+
+test("foreign conversations and foreign mentions are skipped; verified account mention and top-level HSK remain eligible",async()=>{
+ const real={...route,accountId:"6a411e989d9472faae10a430"};
+ const root={...comment,id:real.accountId+":post%2Fa:root",platformCommentId:"root",replyCount:1};
+ const follow={...comment,id:real.accountId+":post%2Fa:comment",parentId:root.id};
+ const check=async text=>readExact({route:real,locator:loc,key:"fake",now,fetcher:async()=>reply(page([{...root,replies:[{...follow,message:text}]}],{meta:{platform:"instagram",postId:"post/a"}}))});
+ assert.equal((await check("Спасибо!")).status,"skipped");
+ assert.equal((await check("А приложение бесплатное?")).status,"skipped");
+ assert.equal((await check("@other Спасибо!")).status,"skipped");
+ assert.equal((await check("@hskai.app2 Спасибо!")).status,"skipped");
+ assert.equal((await check("@hskai.app А приложение бесплатное?")).status,"exact-candidate");
+ assert.equal((await read([{...comment,message:"@other привет"}])).status,"skipped");
+ assert.equal((await read([comment])).status,"exact-candidate");
 });

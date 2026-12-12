@@ -109,7 +109,12 @@ export async function draftSocialReply(env,options={}){
   // is unavailable. Mark for review rather than trapping the user in a loop.
   // Genuine payment/account and technical/price alerts retain their path.
   const generic=["free-budget-unverified","budget-or-duplicate","knowledge-unavailable","answer-unverified"].includes(draft.reason);
-  if(generic&&(env?.OPENROUTER_API_KEY||env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true"||options.context?.event?.channel==="dm"))return {status:"review",reason:"no-meaningful-answer"};
+  if(generic&&(env?.OPENROUTER_API_KEY||env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true"||options.context?.event?.channel==="dm")){
+    // Public, explicitly addressed questions get an honest clarification,
+    // never a fabricated product fact. Do not trap a DM in repetitive errors.
+    if(options.context?.event?.channel==="comment"&&/[?？]|(?:^|\s)(?:как|почему|что|где|чем|сколько|если|чӣ|чаро|куҷо|чанд|qanday|nima|nega|qayerda|qancha)(?:\s|$)/iu.test(options.context.text))return safeFallback(draft.language,"unknown","clarification-needed");
+    return {status:"review",reason:"no-meaningful-answer",draftFailure:draft.reason};
+  }
   // Independent notification intent, never confirmation of delivery.
   if(["ai-draft","self-service-draft","template"].includes(draft.status)){
     const category=operatorCategory(options.context?.text,draft.language);
@@ -181,7 +186,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     }
   }
   // Only use deterministic replies if inference is unavailable or fails.
-  if(event.channel==="dm"&&conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
+  if(conversational)return {status:"self-service-draft",language,answer:conversational,reason:"conversation"};
   const free=simpleFree.test(text.trim())||(freeQuestion.test(text)&&!objection.test(text)),price=simplePrice.test(text.trim())||intent==="pricing";
   if((productSubject.test(text)||otherLanguage.test(text))&&!privateCase.test(text)&&!objection.test(text)&&!metered){
     const records=await readKnowledgeTopics(env,free?["general","subscriptions"]:["general"]);

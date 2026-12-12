@@ -65,6 +65,8 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       if(env.SOCIAL_INBOX_EXECUTION_ENABLED==="true"&&typeof readPolicy==="function"){
         const draftCache=createDraftCache(env,item,{clock,leaseActive});
         const execution=await executeExactCandidate(env,{route:r,locator,key:keys[0],initial:result,readPolicy,leaseActive,fetcher,clock,draftCache});
+        // Persist only coarse safe diagnostic codes in logs, not customer text.
+        if(execution.status!=="verified-sent")console.info("social-inbox-result",{account:r.accountId,platform:r.platform,status:execution.status,reason:execution.reason??"receipt-unconfirmed"});
         result={...result,status:execution.status==="verified-sent"?"reply-verified":execution.pendingAck?"ack-pending":execution.reason==="policy-unverified"?"policy-pending":execution.retryRead?(execution.retryMs>0?"rate-limited":"retry"):"execution-review",candidate:0,execution,writeRateLimited:execution.rateLimited===true,retryMs:execution.retryMs??result.retryMs};
         if(execution.warning===true&&typeof operatorTelegram==="function")await notifySocialUsageWarning(env,{telegram:operatorTelegram,clock}).catch(()=>null);
       }

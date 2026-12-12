@@ -53,6 +53,7 @@ export async function executeExactCandidate(env,{route,locator,key,initial,readP
       }
     }
     const operatorNotification=draft?.operatorNotification;
+    if(draft?.status==="review")return block(draft.draftFailure??draft.reason??"draft-review");
     const safe=(r)=>({status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.privateStatus?{privateStatus:r.privateStatus}:{}),...(r.publicStatus?{publicStatus:r.publicStatus}:{}),...(r.rateLimited?{rateLimited:true}:{}),...(r.warning?{warning:true}:{}),...(operatorNotification?{operatorNotification}: {})});
     // Identical keyword policy on every registered account; platform capability
     // and fresh permission gates still decide which actions can be sent.

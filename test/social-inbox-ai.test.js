@@ -106,3 +106,15 @@ test("progressive search stops after the first valid answer",async()=>{
  const fetcher=async()=>{calls++;return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({action:"answer",answer:"В приложении есть уроки HSK."})}}]})}};
  assert.equal((await draftSocialReply(f.env,args("Какие уроки?",{proof:undefined,fetcher}))).status,"ai-draft");assert.equal(calls,1);assert.ok(reads<=3);
 });
+
+test("ordinary public greeting fallback remains conversational when inference is unavailable",async()=>{
+ for(const [language,text] of [["ru","Привет"],["tg","Салом"],["uz","Salom"]]){
+  const f=fixture();const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,language,channel:"comment"},text},proof:undefined}));
+  assert.equal(r.status,"self-service-draft");assert.equal(r.reason,"conversation");assert.match(r.answer,/HSK AI/);
+ }
+});
+test("addressed public question gets honest clarification if inference and facts unavailable",async()=>{
+ const f=fixture();f.env.OPENROUTER_API_KEY="test";f.env.KB.get=async()=>null;
+ const r=await draftSocialReply(f.env,args("А если нет интернета?",{proof:undefined}));
+ assert.equal(r.status,"self-service-draft");assert.equal(r.reason,"clarification-needed");assert.match(r.answer,/Уточните/);
+});
