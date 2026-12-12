@@ -87,3 +87,24 @@ test("recovery never queues unaddressed customer-to-customer conversation even i
  const result=await f.run(fetcher);assert.equal(result.candidate,0);
  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_pending").get().n,0);
 });
+
+test("priority head scans three recent posts without moving older cursor",async()=>{
+ const f=fixture(),calls=[];
+ const fetcher=async u=>{
+  calls.push(u.searchParams.get("postId")??"list");
+  if(u.pathname.endsWith("/posts")){
+   if(u.searchParams.get("limit")==="3")return response(page(["p1","p2","p3"].map(id=>({id,...scope})),meta,"more"));
+   return response(page([{id:"old",...scope}],meta,"older"));
+  }
+  const p=u.searchParams.get("postId");
+  return response(page([comment(p)],{platform:"instagram",postId:p}));
+ };
+ assert.equal((await f.run(fetcher)).status,"scan-progress");
+ const before=f.db.prepare("SELECT state_cipher FROM social_inbox_recovery_cursor").get().state_cipher;
+ calls.length=0;
+ const result=await f.run(fetcher,{headOnly:true});
+ assert.equal(result.status,"scan-head");assert.equal(result.candidate,3);assert.equal(result.requests,4);
+ assert.deepEqual(calls,["list","p1","p2","p3"]);
+ assert.equal(f.db.prepare("SELECT state_cipher FROM social_inbox_recovery_cursor").get().state_cipher,before);
+ assert.equal((await f.run(fetcher,{headOnly:true})).candidate,0);
+});

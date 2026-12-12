@@ -6,7 +6,7 @@ const now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString()
 const key="a".repeat(64),row={event_key:"b".repeat(64),account_id:"account",event_type:"comment.received",occurred_at:now};
 const loc={kind:"comment",subjectId:"post/a",eventId:"comment"};
 test("signed payload locator contains technical IDs only; ciphertext bound to row",async()=>{const x=locatorFromWebhook({event:"comment.received",comment:{id:"comment",platformPostId:"post/a",platform:"instagram",text:"private",author:{id:"user"}}},route);assert.deepEqual(x,loc);const c=await sealLocator(x,row,key);assert.ok(!c.includes("comment"));assert.deepEqual(await openLocator(c,row,key),loc);await assert.rejects(openLocator(c,{...row,account_id:"foreign"},key));await assert.rejects(openLocator(c,row,"c".repeat(64)));});
-test("own and ad skip; legitimate nested comment enters exact read",()=>{for(const c of [{author:{isOwnAccount:true}},{ad:{}}])assert.equal(locatorFromWebhook({event:"comment.received",comment:c},route).kind,"skip");assert.deepEqual(locatorFromWebhook({event:"comment.received",comment:{id:"comment",platformPostId:"post/a",platform:"instagram",isReply:true}},route),loc);assert.equal(locatorFromWebhook({event:"message.received",message:{platform:"instagram",direction:"outgoing",conversationId:"c",platformMessageId:"m"},conversation:{id:"c"}},route),null);});
+test("own and ad skip; legitimate nested comment enters exact read",()=>{for(const c of [{author:{isOwnAccount:true}},{ad:{}}])assert.equal(locatorFromWebhook({event:"comment.received",comment:c},route).kind,"skip");assert.deepEqual(locatorFromWebhook({event:"comment.received",comment:{id:"comment",platformPostId:"post/a",platform:"instagram",isReply:true}},route),{...loc,nestedHint:true});assert.equal(locatorFromWebhook({event:"message.received",message:{platform:"instagram",direction:"outgoing",conversationId:"c",platformMessageId:"m"},conversation:{id:"c"}},route),null);});
 const page=(data,meta={})=>({data,pagination:{hasMore:false,nextCursor:null},...meta});
 const reply=x=>({ok:true,status:200,json:async()=>x});
 const comment={id:"account:post%2Fa:comment",platformCommentId:"comment",platform:"instagram",createdTime:at,from:{id:"author",isOwner:false},canReply:true,isHidden:false,replyCount:0,replies:[],message:"HSK"};
@@ -55,7 +55,13 @@ test("foreign conversations and foreign mentions are skipped; verified account m
  assert.equal((await check("А приложение бесплатное?")).status,"skipped");
  assert.equal((await check("@other Спасибо!")).status,"skipped");
  assert.equal((await check("@hskai.app2 Спасибо!")).status,"skipped");
- assert.equal((await check("@hskai.app А приложение бесплатное?")).status,"exact-candidate");
+ const tagged=await check("@hskai.app А приложение бесплатное?");assert.equal(tagged.status,"exact-candidate");assert.equal(tagged.context.text,"А приложение бесплатное?");
+ assert.equal((await check("@hskai.app @other Спасибо!")).status,"skipped");
  assert.equal((await read([{...comment,message:"@other привет"}])).status,"skipped");
  assert.equal((await read([comment])).status,"exact-candidate");
+});
+
+test("signed reply hint cannot be treated as top-level when provider omits parent",async()=>{
+ const result=await readExact({route,locator:{...loc,nestedHint:true},key:"fake",now,fetcher:async()=>reply(page([comment],{meta:{platform:"instagram",postId:"post/a"}}))});
+ assert.equal(result.status,"skipped");assert.equal(result.candidate,0);
 });

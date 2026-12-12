@@ -69,3 +69,13 @@ test("diagnostic mode retains single pass without extra reads or draining",async
  await runFallbackRound({routes,scheduledTime:0,start:now,clock:()=>now,recovery:false,read:async()=>{n++;return {status:"scan-progress",candidate:1};},drain:async()=>{throw Error("diagnostic must not drain");}});
  assert.equal(n,routes.length);
 });
+
+test("scheduled recovery reads independent credentials concurrently then prioritizes recent comments",async()=>{
+ const routes=fallbackRoutes(0),calls=[],heads=[];let active=0,peak=0,drained=0;
+ await runFallbackRound({routes,scheduledTime:0,start:now,clock:()=>now,recovery:true,read:async(r)=>{
+  calls.push(r.accountId);active++;peak=Math.max(peak,active);await Promise.resolve();active--;
+  return {status:r===routes[0]?"rate-limited":"scan-progress",candidate:0};
+ },headRead:async r=>{heads.push(r.accountId);return {status:"scan-head",candidate:1};},drain:async()=>{drained++;}});
+ assert.equal(peak,routes.length);assert.equal(calls.length,routes.length);assert.equal(heads.length,routes.length-1);
+ assert.ok(!heads.includes(routes[0].accountId));assert.equal(drained,1);
+});

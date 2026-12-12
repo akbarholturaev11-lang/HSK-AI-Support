@@ -15,7 +15,7 @@ import {inspectV2} from "./social-inbox-v2-read.js";
 
 const enabled=e=>e.SOCIAL_INBOX_READ_ENABLED==="true"&&e.SOCIAL_INBOX_INGRESS_ENABLED==="true"&&e.DB?.prepare;
 const allowed=(e,r)=>r&&!r.blocked&&String(e.SOCIAL_INBOX_V2_READ_ACCOUNT_IDS??"").split(",").map(x=>x.trim()).includes(r.accountId);
-async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTelegram,readPolicy}){
+async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTelegram,readPolicy,headOnly=false}){
   if(!allowed(env,r))return {status:"disabled"};
   const keys=(names[r.group]??[]).map(n=>typeof env[n]==="string"?env[n].trim():"").filter(Boolean);
   if(new Set(keys).size!==1)return {status:"disabled"};
@@ -34,7 +34,7 @@ async function readRoute(env,r,channel,{clock,fetcher,locator,item,operatorTeleg
       const row=await db.prepare("SELECT 1 AS active FROM social_inbox_read_guard WHERE credential_group=? AND lease_token=? AND until_at>?").bind(r.group,token,clock()).first();
       return row?.active===1;
     };
-    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):recoveryEnabled?await scanRecoveryPage(env,{route:r,key:keys[0],channel,fetcher,now,clock,leaseActive:recoveryLease,leaseToken:token}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
+    result=locator?await readExact({route:r,key:keys[0],locator,fetcher,now,observeHuman:humanEnabled,debounce:env.SOCIAL_INBOX_DEBOUNCE_ENABLED==="true"}):recoveryEnabled?await scanRecoveryPage(env,{route:r,key:keys[0],channel,fetcher,now,clock,leaseActive:recoveryLease,leaseToken:token,headOnly}):await inspectV2({route:r,key:keys[0],channel,fetcher,now});
     if(result.optoutRecipient){
       await persistSocialOptout(env,r,result.optoutRecipient);
       result={...result,status:"opted-out",candidate:0,context:undefined};
@@ -159,6 +159,7 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
     routes:fallbackRoutes(scheduledTime),scheduledTime,start,clock,
     recovery:env.SOCIAL_INBOX_RECOVERY_ENABLED==="true"&&typeof readPolicy==="function",
     read:(r,channel)=>readRoute(env,r,channel,{clock,fetcher,readPolicy}),
+    headRead:(r)=>readRoute(env,r,"comments",{clock,fetcher,readPolicy,headOnly:true}),
     drain:()=>drainPendingReads(env,{clock,fetcher,operatorTelegram,readPolicy,start})
   });
   return {status:"sample-finished"};
@@ -167,12 +168,12 @@ export async function runSocialReadCron(env,{clock=Date.now,fetcher=fetch,schedu
 // Keep the existing cron and credential locks. Two extra cursor steps at most
 // per invocation, only after the first pass, only while time remains. Rotate
 // the extra opportunity across routes instead of always favoring the first.
-export async function runFallbackRound({routes,scheduledTime,start,clock,read,drain,recovery}){
+export async function runFallbackRound({routes,scheduledTime,start,clock,read,drain,recovery,headRead}){
   const progress=[];let discovered=0;
-  async function visit(r,channel){
+  async function visit(r,channel,reader=read){
     if(clock()-start>=20000)return null;
     try{
-      const result=await read(r,channel);
+      const result=await reader(r,channel);
       if(Number.isSafeInteger(result?.candidate)&&result.candidate>0)discovered+=result.candidate;
       return result;
     }catch{return null;}
@@ -183,9 +184,19 @@ export async function runFallbackRound({routes,scheduledTime,start,clock,read,dr
       await drain();
     }
   }
+  const channelFor=r=>["instagram","facebook"].includes(r.platform)&&Math.floor(scheduledTime/900000)%2===1?"dm":"comments";
+  // Different scheduled credential groups can read concurrently. Their
+  // existing leases still prevent same-group overlap and honor provider backoff.
+  if(recovery&&typeof headRead==="function"&&new Set(routes.map(r=>r.group)).size===routes.length){
+    const first=await Promise.all(routes.map(async r=>({r,channel:channelFor(r),result:await visit(r,channelFor(r))})));
+    const heads=first.filter(x=>x.channel==="comments"&&["scan-progress","scan-cycle-end","scan-cursor-reset"].includes(x.result?.status));
+    if(clock()-start<20000)await Promise.all(heads.map(({r})=>visit(r,"comments",headRead)));
+    await flush();
+    return;
+  }
   for(const r of routes){
     if(clock()-start>=20000)break;
-    const channel=["instagram","facebook"].includes(r.platform)&&Math.floor(scheduledTime/900000)%2===1?"dm":"comments";
+    const channel=channelFor(r);
     const result=await visit(r,channel);
     if(recovery&&result?.status==="scan-progress")progress.push({r,channel});
   }

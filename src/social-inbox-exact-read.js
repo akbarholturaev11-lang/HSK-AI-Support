@@ -25,20 +25,29 @@ export function scopedCommentRows(rows,event){
 // Addressing must be explicit for nested conversations. A reply underneath
 // a customer root is not necessarily a reply to our page (flat reply threads).
 // A verified own handle is an alternative, never a display name or substring.
-export function addressedToOwner(entry,route){
-  const c=entry?.row;
-  if(!c||typeof c.message!=="string")return false;
-  const handles=new Set();
-  const configured=OWN_COMMENT_HANDLES[route.accountId];
+function ownHandles(entry,route){
+  const handles=new Set(),configured=OWN_COMMENT_HANDLES[route.accountId];
   if(configured)handles.add(configured.toLowerCase());
   for(const a of entry.ancestors??[]){
     if(a.from?.isOwner===true&&typeof a.from.username==="string"&&/^[\p{L}\p{N}_.-]+$/u.test(a.from.username))handles.add(a.from.username.toLowerCase());
   }
-  const mentions=[...c.message.normalize("NFKC").matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)/gu)].map(m=>m[1].replace(/[.]+$/,"").toLowerCase());
-  if(mentions.length)return mentions.some(m=>handles.has(m));
-  if(!c.parentId)return true; // top-level on the authenticated owned post
+  return handles;
+}
+const mentionPattern=()=>/(^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)/gu;
+const normalizeHandle=x=>x.replace(/[.]+$/,"").toLowerCase();
+export function addressedToOwner(entry,route,nestedHint=false){
+  const c=entry?.row;
+  if(!c||typeof c.message!=="string")return false;
+  const handles=ownHandles(entry,route);
+  const mentions=[...c.message.normalize("NFKC").matchAll(mentionPattern())].map(m=>normalizeHandle(m[2]));
+  if(mentions.length)return mentions.every(m=>handles.has(m)); // mixed/third-party tags are ambiguous
+  if(!c.parentId&&c.isReply!==true&&!nestedHint)return true;
   const parent=entry.ancestors?.at(-1);
   return !!parent&&[parent.id,parent.platformCommentId].includes(c.parentId)&&parent.from?.isOwner===true;
+}
+function removeOwnMentions(entry,route){
+  const handles=ownHandles(entry,route);
+  return entry.row.message.normalize("NFKC").replace(mentionPattern(),(all,prefix,name)=>handles.has(normalizeHandle(name))?prefix:all).trim();
 }
 function commentHistory(entry,recipientId,now){
   if(!entry?.row?.parentId||!entry.ancestors.length)return [];
@@ -112,16 +121,17 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
         if(!p&&Array.isArray(listing)&&!entry){out.status="not-found";return out;}
         if(d.meta?.platform!==route.platform||d.meta.postId!==event.subjectId||d.meta.adId||!Array.isArray(d.data)||d.data.length>100||d.pagination?.hasMore!==false||d.pagination.nextCursor!==null||!p||p.platform!==route.platform||p.platformCommentId!==event.eventId||!matchesCommentId(p.id,event)||!Number.isSafeInteger(p.replyCount)||p.replyCount!==d.data.length||d.data.some(x=>x.platform!==route.platform||!valid(x.platformCommentId)||!matchesCommentId(x.id,{...event,eventId:x.platformCommentId})||![p.id,event.eventId].includes(x.parentId)||typeof x.from?.isOwner!=="boolean")||new Set(d.data.map(x=>x.id)).size!==d.data.length)throw {status:"partial"};
         const exactParent={...p,replies:d.data,repliesHasMore:false};
-        entry={row:exactParent,ancestors:entry?.ancestors??[]};
+        const parent=exactParent.parentId?scopedCommentRows(rows,event).find(x=>[x.row.id,x.row.platformCommentId].includes(exactParent.parentId)):null;
+        entry={row:exactParent,ancestors:entry?.ancestors??(parent?[...parent.ancestors,parent.row]:[])};
       }
       if(!entry){out.status="not-found";return out;}
       const c=entry.row;
-      if(c.from?.isOwner===false&&!addressedToOwner(entry,route)){out.status="skipped";return out;}
+      if(c.from?.isOwner===false&&!addressedToOwner(entry,route,locator.nestedHint===true)){out.status="skipped";return out;}
       if(c.from?.isOwner===false&&valid(c.from.id)&&c.isHidden===false&&recent(c.createdTime,72*3600000)&&isSocialOptout(c.message))return {...out,status:"opted-out",optoutRecipient:c.from.id};
       if(c.from?.isOwner===true||c.isHidden===true||!recent(c.createdTime,72*3600000)){out.status="skipped";return out;}
       if(Array.isArray(c.replies)&&c.replies.some(x=>x.from?.isOwner===true)){out.status="answered";out.answered=1;return out;}
       if(c.from?.isOwner!==false||!valid(c.from?.id)||c.canReply!==true||c.isHidden!==false||!Number.isSafeInteger(c.replyCount)||!Array.isArray(c.replies)||c.repliesHasMore===true||c.replyCount!==c.replies.length||c.replies.some(x=>x.from?.isOwner!==false)){out.unknown=1;return out;}
-      event.providerCommentId=c.id;recipientId=c.from.id;text=c.message;occurredAt=time(c.createdTime);
+      event.providerCommentId=c.id;recipientId=c.from.id;text=removeOwnMentions(entry,route);occurredAt=time(c.createdTime);
       history=commentHistory(entry,recipientId,now);
     }else{
       const c=await get("/conversations/"+encodeURIComponent(event.subjectId));

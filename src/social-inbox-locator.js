@@ -17,7 +17,7 @@ export function locatorFromWebhook(p,route){
     const c=p.comment;
     if(c?.author?.isOwnAccount===true||c?.isLive===true||c?.ad)return {kind:"skip"};
     if(c?.platform!==route.platform||![c.platformPostId,c.id].every(valid))return null;
-    return {kind:"comment",subjectId:c.platformPostId,eventId:c.id};
+    return {kind:"comment",subjectId:c.platformPostId,eventId:c.id,...(c.isReply===true?{nestedHint:true}:{})};
   }
   const m=p.message,c=p.conversation;
   if(!["message.received","message.sent"].includes(p.event)||!["instagram","facebook"].includes(route.platform)||m?.platform!==route.platform||!valid(c?.id)||m.conversationId!==c.id||!valid(m.platformMessageId))return null;
