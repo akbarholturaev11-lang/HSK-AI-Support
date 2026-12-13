@@ -222,7 +222,12 @@ for(const route of ROUTES){
   assert.equal(r.status,"verified-sent");assert.equal(f.writes.length,meta?2:1);
   if(meta){assert.equal(r.privateStatus,"verified-sent");assert.match(f.writes[0].body.text,/https:\/\/hskai\.app\/download/);}
   const last=f.writes.at(-1);
-  assert.equal(last.body.text??last.body.message,keywordExpected[route.language][meta?"ack":"public"]);
+  const newPublic={
+   ru:{tiktok:"Скачать HSK AI можно на сайте hskai.app.",threads:"Скачать HSK AI: https://hskai.app/download"},
+   tg:{tiktok:"HSK AI-ро аз сомонаи hskai.app боргирӣ кунед."},
+   uz:{tiktok:"HSK AI ilovasini hskai.app saytidan yuklab oling."}
+  };
+  assert.equal(last.body.text??last.body.message,meta?keywordExpected[route.language].ack:(newPublic[route.language]?.[route.platform]??keywordExpected[route.language].public));
   assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,meta?2:1);
   await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,meta?2:1);
  });

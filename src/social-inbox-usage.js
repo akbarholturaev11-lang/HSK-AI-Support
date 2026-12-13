@@ -47,9 +47,19 @@ export async function refreshSocialUsage(env,{clock=Date.now,fetcher=fetch}={}){
       }catch{return null;}
     }
     const counts=await Promise.all(groups.map(async(g,i)=>{
-      const key=keys[i][0],route=ROUTES.find(r=>r.group===g&&!r.blocked);
-      const account=await get(g,key,"/accounts/"+encodeURIComponent(route.accountId));
-      if(account?.id!==route.accountId||account.platform!==route.platform||account.status!=="connected"||account.platformStatus!=="active")return null;
+      const key=keys[i][0],routes=ROUTES.filter(r=>r.group===g&&!r.blocked);
+      // A platform checkpoint can deactivate the first account without
+      // invalidating its team's Zernio credential or billing meter.
+      // Try another registered account in the SAME group only after an
+      // authenticated exact inactive identity. Never bypass 401/403/429,
+      // foreign IDs, transport failures, or missing group meter evidence.
+      let verified=false;
+      for(const route of routes){
+        const account=await get(g,key,"/accounts/"+encodeURIComponent(route.accountId));
+        if(account?.id!==route.accountId||account.platform!==route.platform||delays.has(g))return null;
+        if(account.status==="connected"&&account.platformStatus==="active"){verified=true;break;}
+      }
+      if(!verified)return null;
       const u=await get(g,key,"/usage");if(!u)return null;
       const b=await get(g,key,"/billing");
       return currentCycleCount(u,b,now);

@@ -82,6 +82,17 @@ const verifiedLink = value=>{
     return u.protocol==="https:"&&u.hostname==="hskai.app"&&!u.username&&!u.password&&!u.port&&u.pathname==="/download"&&!u.hash?u.href:null;
   }catch{return null;}
 };
+// Owner-approved unifiedCommentCta (2026-12-14), Kantent main
+// 8d223685d53e9cb26daf2b03e2322d62e1591cbb, language CTA registries.
+// This is reply transport guidance, not permission to add a CTA to a video.
+const publicDownloadCopy=Object.freeze({
+  ru:{youtube:"Ссылка для скачивания HSK AI — в профиле.",tiktok:"Скачать HSK AI можно на сайте hskai.app.",threads:"Скачать HSK AI: https://hskai.app/download"},
+  tg:{youtube:"Силкаи боргирии HSK AI дар профил.",tiktok:"HSK AI-ро аз сомонаи hskai.app боргирӣ кунед.",threads:"Ссылка барои боргирии HSK AI: https://hskai.app/download"},
+  uz:{youtube:"HSK AI ilovasini yuklab olish havolasi profilda.",tiktok:"HSK AI ilovasini hskai.app saytidan yuklab oling.",threads:"HSK AI ilovasini yuklab olish: https://hskai.app/download"}
+});
+export function publicDownloadGuidance(language,platform){
+  return publicDownloadCopy[language]?.[platform]??null;
+}
 const productIntent = new Set(["download","install","pricing","product"]);
 const metaPlatforms = new Set(["instagram","facebook"]);
 
@@ -105,7 +116,7 @@ export function planReply({text,language,platform,channel,eligiblePrivateReply=f
   if(metaPlatforms.has(platform)&&eligiblePrivateReply)
     return {intent,action:"private-then-public-draft",privateMessage:message,publicAfterVerifiedPrivate:copy.ack,publicFallback:copy.fallback};
   // No claim that a private message was sent. No cold DM on unsupported platforms.
-  return {intent,action:"public-draft",message:copy.fallback};
+  return {intent,action:"public-draft",message:(["download","install"].includes(intent)?publicDownloadGuidance(language,platform):null)??copy.fallback};
 }
 
 // Only the future executor may pass a provider-verified outcome. HTTP success alone is insufficient.
