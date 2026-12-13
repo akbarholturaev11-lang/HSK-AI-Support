@@ -23,7 +23,7 @@ test("disabled runtime, changed account, or changed draft never sends",async()=>
 test("TikTok and YouTube select V1 public transport once and require independently discovered reply ID",async()=>{
  for(const platform of ["tiktok","youtube"]){
  const f=fixture(),e={...event,platform};let posts=0;
- const fetcher=async(url,o)=>{posts++;assert.ok(url.endsWith("/v1/inbox/comments/post%2Fa"));assert.deepEqual(JSON.parse(o.body),{accountId:e.accountId,commentId:e.eventId,message:"Подробности об HSK AI — по ссылке в профиле."});assert.ok(o.headers["Idempotency-Key"]);return {ok:true,status:200,json:async()=>({})};};
+ const fetcher=async(url,o)=>{posts++;assert.ok(url.endsWith("/v1/inbox/comments/post%2Fa"));assert.deepEqual(JSON.parse(o.body),{accountId:e.accountId,commentId:e.eventId,message:platform==="tiktok"?"Скачать HSK AI можно на сайте hskai.app.":"Ссылка для скачивания HSK AI — в профиле."});assert.ok(o.headers["Idempotency-Key"]);return {ok:true,status:200,json:async()=>({})};};
  const verifyReceipt=async x=>{assert.equal(x.receiptId,undefined);return {...x,status:"verified-sent",verified:true,receiptId:"owned-account:post%2Fa:r"};};
  const args={...f.args,event:e,fetcher,verifyReceipt};
  assert.equal((await executeReply(args)).status,"verified-sent");await executeReply(args);assert.equal(posts,1);
