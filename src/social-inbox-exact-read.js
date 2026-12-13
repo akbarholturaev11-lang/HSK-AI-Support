@@ -109,7 +109,7 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
   try{
     let text,recipientId,occurredAt,history=[];
     if(event.channel==="comment"){
-      const listing=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&d.data.every(x=>x.platform===route.platform),{allowPartial:true});
+      const listing=await collect("/comments",{accountId:route.accountId,postId:event.subjectId},d=>d.meta?.platform===route.platform&&d.meta.postId===event.subjectId&&!d.meta.adId&&(d.meta.accountId===undefined||d.meta.accountId===event.accountId)&&d.data.every(x=>x.platform===route.platform),{allowPartial:true});
       let rows=Array.isArray(listing)?listing:listing.rows;
       let entry=scopedCommentRows(rows,event).find(x=>x.row.platformCommentId===event.eventId);
       const partialParent=entry?.row;
@@ -118,13 +118,19 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
         // Large post or truncated inline children: require full exact parent proof.
         const d=await get("/comments",{accountId:route.accountId,postId:event.subjectId,parentCommentId:event.eventId,limit:100});
         const p=d.parentComment;
-        if(!p&&Array.isArray(listing)&&!entry){out.status="not-found";return out;}
+        // An empty exact lookup is evidence only inside the expected scope.
+        // A malformed or foreign response must not masquerade as absence.
+        if(d.meta?.platform!==route.platform||d.meta.postId!==event.subjectId||d.meta.adId||(d.meta.accountId!==undefined&&d.meta.accountId!==event.accountId))throw {status:"schema",diagnosticReason:"comment-scope-unverified"};
+        if(!p&&Array.isArray(listing)&&!entry){
+          if(!Array.isArray(d.data)||d.data.length>100||d.pagination?.hasMore!==false||d.pagination.nextCursor!==null)throw {status:"partial",diagnosticReason:"comment-coverage-incomplete"};
+          out.status="not-found";out.diagnosticReason="comment-not-visible";return out;
+        }
         if(d.meta?.platform!==route.platform||d.meta.postId!==event.subjectId||d.meta.adId||!Array.isArray(d.data)||d.data.length>100||d.pagination?.hasMore!==false||d.pagination.nextCursor!==null||!p||p.platform!==route.platform||p.platformCommentId!==event.eventId||!matchesCommentId(p.id,event)||!Number.isSafeInteger(p.replyCount)||p.replyCount!==d.data.length||d.data.some(x=>x.platform!==route.platform||!valid(x.platformCommentId)||!matchesCommentId(x.id,{...event,eventId:x.platformCommentId})||![p.id,event.eventId].includes(x.parentId)||typeof x.from?.isOwner!=="boolean")||new Set(d.data.map(x=>x.id)).size!==d.data.length)throw {status:"partial"};
         const exactParent={...p,replies:d.data,repliesHasMore:false};
         const parent=exactParent.parentId?scopedCommentRows(rows,event).find(x=>[x.row.id,x.row.platformCommentId].includes(exactParent.parentId)):null;
         entry={row:exactParent,ancestors:entry?.ancestors??(parent?[...parent.ancestors,parent.row]:[])};
       }
-      if(!entry){out.status="not-found";return out;}
+      if(!entry){out.status="not-found";out.diagnosticReason="comment-not-visible";return out;}
       const c=entry.row;
       if(c.from?.isOwner===false&&!addressedToOwner(entry,route,locator.nestedHint===true)){out.status="skipped";return out;}
       if(c.from?.isOwner===false&&valid(c.from.id)&&c.isHidden===false&&recent(c.createdTime,72*3600000)&&isSocialOptout(c.message))return {...out,status:"opted-out",optoutRecipient:c.from.id};
@@ -142,10 +148,12 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
       if(rows.some(x=>x.direction==="incoming"&&x.senderId===c.participantId&&!x.isDeleted&&!x.contentNotRetained&&!x.noRenderableContent&&recent(x.createdAt,72*3600000)&&isSocialOptout(x.message)))return {...out,status:"opted-out",optoutRecipient:c.participantId};
       if(observeHuman){const humanAt=latestHumanAt(rows,now);if(humanAt!==null)out.humanAt=humanAt;}
       if(locator.kind==="outgoing"){const sent=rows.find(x=>x.id===event.eventId);out.status=sent?.direction==="outgoing"?"outgoing-observed":"not-found";return out;}
-      if(!m||!rows.some(x=>x.id===event.eventId)){out.status="not-found";return out;}
+      if(!m||!rows.some(x=>x.id===event.eventId)){out.status="not-found";out.diagnosticReason="dm-not-visible";return out;}
       if(sorted.slice(1).some(x=>time(x.createdAt)===time(m.createdAt))){out.unknown=1;return out;}
       if(m.id!==event.eventId){out.status=m.direction==="outgoing"?"answered":"superseded";out.answered=m.direction==="outgoing"?1:0;return out;}
-      if(m.direction!=="incoming"||!recent(m.createdAt,24*3600000-15*60000)||m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||m.senderId!==c.participantId){out.unknown=1;return out;}
+      if(m.direction!=="incoming"||!recent(m.createdAt,24*3600000-15*60000)||m.isDeleted||m.contentNotRetained||m.noRenderableContent||m.attachments?.length||m.senderId!==c.participantId){
+        out.unknown=1;out.diagnosticReason=m.attachments?.length?"dm-attachment-present":"dm-content-or-scope-unverified";return out;
+      }
       recipientId=c.participantId;occurredAt=time(m.createdAt);
       if(debounce){
         // Wait for a quiet interval and merge only the consecutive current inbound burst.
@@ -167,5 +175,5 @@ export async function readExact({route,locator,key,now=Date.now(),fetcher=fetch,
     if(typeof text!=="string"||!text.trim()){out.unknown=1;return out;}
     // Candidate only in memory; runtime persists counts, not this content.
     return {...out,status:"exact-candidate",candidate:1,intent:classify(text,route.language),context:{event,text,recipientId,history,occurredAt}};
-  }catch(e){out.status=["partial","schema","permission","rate-limited","retry"].includes(e?.status)?e.status:"retry";out.retryMs=e?.retryMs??0;return out;}
+  }catch(e){out.status=["partial","schema","permission","rate-limited","retry"].includes(e?.status)?e.status:"retry";out.retryMs=e?.retryMs??0;if(e?.diagnosticReason)out.diagnosticReason=e.diagnosticReason;return out;}
 }

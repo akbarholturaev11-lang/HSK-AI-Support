@@ -65,3 +65,20 @@ test("signed reply hint cannot be treated as top-level when provider omits paren
  const result=await readExact({route,locator:{...loc,nestedHint:true},key:"fake",now,fetcher:async()=>reply(page([comment],{meta:{platform:"instagram",postId:"post/a"}}))});
  assert.equal(result.status,"skipped");assert.equal(result.candidate,0);
 });
+
+test("missing comment is distinguished from invalid exact-lookup scope or incomplete coverage",async()=>{
+ const args={route,locator:loc,key:"fake",now};
+ for(const [meta,pagination,expected,reason] of [
+   [{platform:"instagram",postId:"post/a"},{hasMore:false,nextCursor:null},"not-found","comment-not-visible"],
+   [{platform:"instagram",postId:"other"},{hasMore:false,nextCursor:null},"schema","comment-scope-unverified"],
+   [{platform:"instagram",postId:"post/a",accountId:"foreign"},{hasMore:false,nextCursor:null},"schema","comment-scope-unverified"],
+   [{platform:"instagram",postId:"post/a"},{hasMore:true,nextCursor:"next"},"partial","comment-coverage-incomplete"]
+ ]){
+  const result=await readExact({...args,fetcher:async u=>reply(u.searchParams.has("parentCommentId")?page([],{meta,pagination}):page([],{meta:{platform:"instagram",postId:"post/a"}}))});
+  assert.equal(result.status,expected);assert.equal(result.diagnosticReason,reason);assert.equal(result.candidate,0);
+ }
+});
+test("attachment-only DM records reason without inventing a text candidate",async()=>{
+ const r=await dmRead([{...m,message:"",attachments:[{}]}]);
+ assert.equal(r.candidate,0);assert.equal(r.diagnosticReason,"dm-attachment-present");
+});

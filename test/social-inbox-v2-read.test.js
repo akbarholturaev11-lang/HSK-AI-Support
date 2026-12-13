@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {inspectV2} from "../src/social-inbox-v2-read.js";
-import {processPendingRead,drainPendingReads,runSocialReadCron,fallbackRoutes,runFallbackRound} from "../src/social-inbox-read-runner.js";
+import {processPendingRead,drainPendingReads,runSocialReadCron,fallbackRoutes,runFallbackRound,missingCommentRetryAt} from "../src/social-inbox-read-runner.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 const route=ROUTES.find(r=>r.group==="ru-primary"&&r.platform==="instagram"),now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString();
 const scope={accountId:route.accountId,platform:route.platform},meta={accountsQueried:1,accountsFailed:0,failedAccounts:[]};
@@ -78,4 +78,20 @@ test("scheduled recovery reads independent credentials concurrently then priorit
  },headRead:async r=>{heads.push(r.accountId);return {status:"scan-head",candidate:1};},drain:async()=>{drained++;}});
  assert.equal(peak,routes.length);assert.equal(calls.length,routes.length);assert.equal(heads.length,routes.length-1);
  assert.ok(!heads.includes(routes[0].accountId));assert.equal(drained,1);
+});
+
+test("missing comments retain existing five-attempt limit with bounded spaced retries",async()=>{
+ const f=fixture();f.enqueue("a");const eventKey="a".repeat(64);
+ const {createPendingStore}=await import("../src/social-inbox-pending.js");
+ const store=createPendingStore(f.env.DB);let tick=now;
+ for(let i=1;i<=5;i++){
+  const item=await store.claim(tick);assert.equal(item.attempts,i);
+  const retryAt=missingCommentRetryAt(tick,item.attempts);
+  assert.equal(retryAt-tick,Math.min(15,i*5)*60000);
+  await store.finish({eventKey,token:item.lease_token,now:tick,outcome:"retry-read",retryAt});
+  assert.equal(await store.claim(tick+60000),null);
+  tick=retryAt;
+ }
+ assert.equal(f.db.prepare("SELECT status FROM social_inbox_pending").get().status,"review");
+ assert.equal(await store.claim(tick),null);
 });
