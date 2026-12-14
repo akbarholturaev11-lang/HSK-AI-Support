@@ -129,15 +129,27 @@ export function choosePublicAfterPrivate(plan,outcome){
   return null;
 }
 
+const genericClarification=new Set(["clarification-needed","knowledge-unavailable","answer-unverified","budget-or-duplicate","free-budget-unverified"]);
+const appSurface=/(?:приложени|барнома|илова|ilova|dastur|hsk\s*ai|\b(?:apk|pwa)\b|mini[\s-]*app)/iu;
+const failureReport=/(?:не\s+(?:работа|открыва|загружа|устанавлива)|не могу войти|вылета|завис|сбой|кор намекунад|кушода намешавад|(?:ишлама|очилма|юкланма)|(?:ishlamay|ochilmay|yuklanmay|o'rnatilmay))/iu;
+
 // Compose one already-validated Support draft into the existing transport policy.
 export function planSupportDraft({draft,text,platform,channel,eligiblePrivateReply=false,eligibleConversation=false,link}={}){
   const language=draft?.language,copy=locales[language];
   if(!copy||!["comment","dm"].includes(channel))return {action:"review"};
   if(draft.status==="template")return planReply({text,language,platform,channel,eligiblePrivateReply,eligibleConversation,link,contextComplete:true,replyStatus:"candidate"});
   if(!["ai-draft","self-service-draft"].includes(draft.status)||typeof draft.answer!=="string"||!draft.answer.trim()||draft.answer.length>450)return {action:"review"};
-  const intent=classify(text,language),message=draft.answer;
+  const intent=classify(text,language);
+  let message=draft.answer;
   if(intent==="skip")return {action:"skip"};
   if(channel==="dm")return eligibleConversation?{intent,action:"dm-draft",message}:{action:"review"};
+  // Guard at send-plan time, including cached drafts created before this change.
+  // An unanswerable public question is not evidence that the app malfunctioned.
+  if(draft.status==="self-service-draft"&&genericClarification.has(draft.reason)){
+    const normalized=typeof text==="string"?normalize(text):"";
+    if(draft.operatorNotification?.category==="price-objection")message=copy.pricing;
+    else if(!appSurface.test(normalized)||!failureReport.test(normalized))return {intent,action:"review"};
+  }
   // Ordinary questions receive the actual answer where the user asked them.
   const appRelated=["download","install"].includes(intent)||!!draft.operatorNotification;
   if(appRelated&&metaPlatforms.has(platform)&&eligiblePrivateReply)return {intent,action:"private-then-public-draft",privateMessage:message,publicAfterVerifiedPrivate:copy.ack,publicFallback:platform==="facebook"&&!draft.operatorNotification?message:copy.fallback};

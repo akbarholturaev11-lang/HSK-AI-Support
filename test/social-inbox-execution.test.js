@@ -104,7 +104,7 @@ test("429 on reserved POST or independent receipt stays uncertain, carries Retry
  }
 });
 
-test("D1 draft persistence failure requeues before reservation and recovers with no second inference",async()=>{
+test("D1 draft persistence failure requeues before reservation without second inference or boilerplate send",async()=>{
  const f=fixture("Какие уроки есть в приложении?"),initial=await f.initial();
  for(const p of ["004_social_inbox_ingress.sql","007_social_inbox_ai_budget.sql","016_social_inbox_audit_repairs.sql"])f.db.exec(readFileSync(new URL("../migrations/"+p,import.meta.url),"utf8"));
  const item={event_key:"b".repeat(64),account_id:route.accountId,lease_token:"lease"};
@@ -124,7 +124,7 @@ test("D1 draft persistence failure requeues before reservation and recovers with
  assert.equal(first.retryRead,true);assert.equal(first.reason,"draft-cache-unavailable");assert.equal(calls,1);assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,0);
  f.db.exec("DROP TRIGGER reject_draft");
  const second=await executeExactCandidate(f.env,{...f.args,initial,readPolicy,draftCache});
- assert.equal(second.status,"verified-sent");assert.equal(calls,1);assert.equal(f.writes.length,1);assert.ok(f.writes[0].url.endsWith("/replies"));
+ assert.equal(second.status,"blocked");assert.equal(second.reason,"no-safe-plan");assert.equal(calls,1);assert.equal(f.writes.length,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,0);
 });
 
 test("opt-out committed after fresh policy but before reservation denies every write",async()=>{
@@ -292,4 +292,42 @@ test("TikTok customer follow-up receives a substantive public answer at its own 
  const result=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
  assert.equal(result.status,"verified-sent");assert.equal(f.writes.length,1);assert.match(f.writes[0].body.message,/Pro/);
  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,1);
+});
+
+test("public support fallback does not send unrelated technical copy for learning questions or FAQs",async()=>{
+  const questions=[
+    "это же переводится как что ел и пил сегодня?",
+    "а если наоборот я не могу читать пиньинь без иероглифов",
+    "Какие уроки есть в приложении?",
+    "Сколько стоит подписка?",
+  ];
+  const tt=ROUTES.find(r=>r.platform==="tiktok"&&r.group==="tiktok-telegram");
+  assert.ok(tt);
+  for(const text of questions){
+    const f=fixture(text,"tiktok",tt),initial=await f.initial();
+    assert.equal(initial.status,"exact-candidate");
+    // Match the live public fallback when paid inference is not used and KB cannot answer.
+    f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";
+    const r=await executeExactCandidate(f.env,{...f.args,initial});
+    assert.equal(r.status,"blocked",text);
+    assert.equal(f.writes.length,0,text);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,0);
+  }
+  for(const reason of ["clarification-needed","knowledge-unavailable","answer-unverified","budget-or-duplicate","free-budget-unverified"]){
+    const cached={status:"self-service-draft",language:"ru",answer:"Уточните, на каком шаге возникла проблема.",reason};
+    for(const text of questions)assert.equal(planSupportDraft({draft:cached,platform:"tiktok",channel:"comment",text}).action,"review",reason+": "+text);
+  }
+});
+
+test("real app incidents retain their public clarification and verified course answers retain delivery",()=>{
+  for(const [language,text] of [["ru","Приложение не открывается после обновления. Что делать?"],["tg","Барнома кор намекунад, чӣ кор кунам?"],["uz","Ilova ishlamayapti, nima qilay?"]]){
+    const draft={status:"self-service-draft",language,answer:"Existing support clarification",reason:"clarification-needed"};
+    const r=planSupportDraft({draft,platform:"tiktok",channel:"comment",text});
+    assert.equal(r.action,"public-draft",language);
+    assert.equal(r.message,draft.answer,language);
+  }
+  const draft={status:"self-service-draft",language:"ru",answer:"Уроки HSK 1–4.",reason:"verified-course-knowledge"};
+  const r=planSupportDraft({draft,platform:"tiktok",channel:"comment",text:"Какие уроки есть в приложении?"});
+  assert.equal(r.action,"public-draft");
+  assert.equal(r.message,draft.answer);
 });
