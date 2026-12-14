@@ -118,3 +118,12 @@ test("addressed public question gets honest clarification if inference and facts
  const r=await draftSocialReply(f.env,args("А если нет интернета?",{proof:undefined}));
  assert.equal(r.status,"self-service-draft");assert.equal(r.reason,"clarification-needed");assert.match(r.answer,/Уточните/);
 });
+
+test("Chinese praise and thanks bypass inference and KB across RU/TG/UZ without changing account locale",async()=>{
+ for(const language of ["ru","tg","uz"])for(const [text,answer] of [["很棒","谢谢！❤️"],["太好了！","谢谢你的支持！"],["加油","一起加油！"],["谢谢你","不客气！"],["謝謝！","不客气！"]]){
+  const f=fixture();f.env.KB.get=async()=>{throw Error("must not read KB");};
+  const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,language},text}}));
+  assert.equal(r.status,"template");assert.equal(r.language,language);assert.equal(r.plan.action,"public-draft");assert.equal(r.plan.message,answer);assert.equal(r.operatorNotification,undefined);assert.equal(f.calls(),0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_ai_attempts").get().n,0);
+ }
+});

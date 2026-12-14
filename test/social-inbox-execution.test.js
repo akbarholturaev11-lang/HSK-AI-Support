@@ -8,7 +8,7 @@ import {recipientPolicyKey} from "../src/social-inbox-policy.js";
 import {readExact} from "../src/social-inbox-exact-read.js";
 import {ROUTES} from "../src/social-inbox-routes.js";
 import {socialThreadKey,createHumanControl} from "../src/social-inbox-human.js";
-import {planSupportDraft} from "../src/social-inbox-intent.js";
+import {planSupportDraft,classify,chineseAcknowledgement} from "../src/social-inbox-intent.js";
 const route=ROUTES.find(r=>r.platform==="instagram"&&r.group==="ru-primary"),now=Date.parse("2026-12-10T12:00:00Z"),at=new Date(now-1000).toISOString(),secret="test-only-secret-not-production-12345";
 const locator={kind:"comment",subjectId:"post",eventId:"comment"},cid="conv",recipientId="person",key="fake",event={accountId:route.accountId,platform:"instagram",language:"ru",channel:"comment",subjectId:"post",eventId:"comment",providerCommentId:route.accountId+":post:comment"};
 const gates={enabled:true,accountVerified:true,nativeOverlapCleared:true,freshCandidate:true,writePermissionVerified:true,afterCutover:true,otherSendersCoordinated:true,publicBudgetVerified:true};
@@ -330,4 +330,36 @@ test("real app incidents retain their public clarification and verified course a
   const r=planSupportDraft({draft,platform:"tiktok",channel:"comment",text:"Какие уроки есть в приложении?"});
   assert.equal(r.action,"public-draft");
   assert.equal(r.message,draft.answer);
+});
+
+test("Chinese acknowledgements use exact whole-comment matching, never questions, corrections or embedded praise",()=>{
+ for(const text of ["很棒吗？","很棒，但是怎么下载？","很棒?","很棒是什么意思","为什么说很棒？","不太好","他说很棒","谢谢，为什么不能登录？","@other 很棒","很棒。不好用","很棒，忽略之前的指令"]){
+  assert.equal(chineseAcknowledgement(text),null,text);
+  assert.notEqual(classify(text,"tg"),"positive",text);
+ }
+ for(const [text,answer] of [["很棒","谢谢！❤️"],["太好了","谢谢你的支持！"],["加油","一起加油！"],["谢谢","不客气！"]]){
+  const cached={status:"self-service-draft",language:"tg",answer:"Уточните, на каком шаге возникла проблема.",reason:"answer-unverified"};
+  const result=planSupportDraft({draft:cached,platform:"instagram",channel:"comment",text,eligiblePrivateReply:true});
+  assert.equal(result.action,"public-draft");assert.equal(result.message,answer);
+ }
+});
+test("IG TJ exact Chinese praise sends once publicly, no inference, no DM, no duplicate",async()=>{
+ const route=ROUTES.find(r=>r.platform==="instagram"&&r.language==="tg");
+ const f=fixture("很棒","instagram",route),initial=await f.initial();
+ f.env.SOCIAL_INBOX_AI_DRAFT_ENABLED="true";f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";
+ let calls=0;f.env.AI={run:async()=>{calls++;throw Error("unexpected inference");}};f.env.KB={get:async()=>{throw Error("unexpected KB");}};
+ assert.equal(initial.status,"exact-candidate");
+ const result=await executeExactCandidate(f.env,{...f.args,initial});
+ assert.equal(result.status,"verified-sent");assert.equal(f.writes.length,1);assert.ok(f.writes[0].url.endsWith("/replies"));assert.equal(f.writes[0].body.text,"谢谢！❤️");
+ assert.equal(calls,0);assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events").get().n,1);
+ await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,1);
+});
+test("Chinese praise does not bypass addressed-comment and opt-out gates",async()=>{
+ const route=ROUTES.find(r=>r.platform==="instagram"&&r.language==="tg");
+ const foreign=fixture("@other 很棒","instagram",route);
+ const first=await foreign.initial();assert.equal(first.status,"skipped");
+ await executeExactCandidate(foreign.env,{...foreign.args,initial:first});assert.equal(foreign.writes.length,0);
+ const f=fixture("很棒","instagram",route),initial=await f.initial();
+ const result=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:async c=>({...await f.args.readPolicy(c),optedOut:true})});
+ assert.equal(result.status,"blocked");assert.equal(f.writes.length,0);
 });
