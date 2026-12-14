@@ -5,7 +5,7 @@ import {sanitizeConversationText,CONTEXT_MESSAGES} from "./conversation.js";
 import {generateSocialSupportDraft} from "./ai.js";
 import {detectReplyLanguage,isObviouslyWrongLanguage,conversationalFallback,isConversationalTurn} from "./language.js";
 import {createKnowledgeSearch,readKnowledgeTopics,knowledgeEvidenceFacts} from "./knowledge.js";
-import {classify,planReply} from "./social-inbox-intent.js";
+import {classify,planReply,chineseAcknowledgement} from "./social-inbox-intent.js";
 import {eventIdentity} from "./social-inbox-send.js";
 import {isApprovedLinkResponse} from "./links.js";
 const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
@@ -137,6 +137,11 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   const conversational=conversationalFallback(text,lang);
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
   const intent=classify(text,language);
+  // Only obvious, addressed Chinese praise/thanks gets the zero-model path.
+  // Leave the account locale, permissions, opt-outs and send gates unchanged.
+  if(event.channel==="comment"&&intent==="positive"&&chineseAcknowledgement(text)){
+    return {status:"template",language,plan:planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"})};
+  }
   const ownerFree=env?.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED==="true";
   const metered=!ownerFree&&validateFreeProof(proof,now);
   const primary=!!env?.AI?.run&&(metered||ownerFree);

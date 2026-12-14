@@ -54,6 +54,17 @@ const words={
 };
 const normalize = s=>s.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu,"'").trim();
 const allIssues = text=>Object.values(words).some(w=>w.issue.test(text));
+// Exact, non-factual Chinese acknowledgements. Match the entire comment,
+ // never a fragment inside a question, complaint, correction or quotation.
+export function chineseAcknowledgement(text){
+  if(typeof text!=="string"||text.length>160)return null;
+  const t=normalize(text).replace(/[!。！.，、\s]+$/u,"");
+  if(/^(?:很棒|太棒了|真棒|好棒|棒极了|棒極了|非常棒|真不错|真不錯|不错|不錯)$/u.test(t))return "谢谢！❤️";
+  if(/^(?:太好了|很好|非常好|真好)$/u.test(t))return "谢谢你的支持！";
+  if(/^(?:加油|一起加油)$/u.test(t))return "一起加油！";
+  if(/^(?:谢谢|謝謝|谢谢你|謝謝你|多谢|多謝|感谢|感謝|非常感谢|非常感謝)$/u.test(t))return "不客气！";
+  return null;
+}
 const positiveEmoji = /^(?:[❤️❤👍👏🔥😍🥰😊🤩💯✨🙏🙌🎉]+|[\s\uFE0F])+$/u;
 const suspicious = /https?:\/\/|www\.|(?:^|\s)@[\w.]+|ignore (?:all|previous)|system prompt|игнорируй|инструкци[ию].*систем|парол|password|паспорт|номер карты|\b(?:\d[ -]?){12,19}\b/u;
 const question = /[?？]|(?:^|\s)(?:как|почему|зачем|что|где|какой|сколько|чем|чӣ|чаро|чӣ тавр|куҷо|кадом|чанд|qanday|nima|nega|qayerda|qayerdan|qaysi|qancha)(?:\s|$)/u;
@@ -71,7 +82,7 @@ export function classify(text,language){
     if(w.download.test(t)) return "download";
     return "product";
   }
-  if(w.positive.test(t)||positiveEmoji.test(t)) return "positive";
+  if(w.positive.test(t)||positiveEmoji.test(t)||chineseAcknowledgement(t)) return "positive";
   if(question.test(t)) return "education-review";
   return "review";
 }
@@ -106,7 +117,7 @@ export function planReply({text,language,platform,channel,eligiblePrivateReply=f
   if(!contextComplete||replyStatus!=="candidate") return result;
   if(intent==="positive"){
     if(channel==="dm"&&!eligibleConversation) return result;
-    return {intent,action:channel==="dm"?"dm-draft":"public-draft",message:copy.thanks};
+    return {intent,action:channel==="dm"?"dm-draft":"public-draft",message:(channel==="comment"?chineseAcknowledgement(text):null)??copy.thanks};
   }
   if(!productIntent.has(intent)) return result;
   const url=verifiedLink(link);
@@ -129,15 +140,29 @@ export function choosePublicAfterPrivate(plan,outcome){
   return null;
 }
 
+const genericClarification=new Set(["clarification-needed","knowledge-unavailable","answer-unverified","budget-or-duplicate","free-budget-unverified"]);
+const appSurface=/(?:приложени|барнома|илова|ilova|dastur|hsk\s*ai|\b(?:apk|pwa)\b|mini[\s-]*app)/iu;
+const failureReport=/(?:не\s+(?:работа|открыва|загружа|устанавлива)|не могу войти|вылета|завис|сбой|кор намекунад|кушода намешавад|(?:ишлама|очилма|юкланма)|(?:ishlamay|ochilmay|yuklanmay|o'rnatilmay))/iu;
+
 // Compose one already-validated Support draft into the existing transport policy.
 export function planSupportDraft({draft,text,platform,channel,eligiblePrivateReply=false,eligibleConversation=false,link}={}){
   const language=draft?.language,copy=locales[language];
   if(!copy||!["comment","dm"].includes(channel))return {action:"review"};
   if(draft.status==="template")return planReply({text,language,platform,channel,eligiblePrivateReply,eligibleConversation,link,contextComplete:true,replyStatus:"candidate"});
   if(!["ai-draft","self-service-draft"].includes(draft.status)||typeof draft.answer!=="string"||!draft.answer.trim()||draft.answer.length>450)return {action:"review"};
-  const intent=classify(text,language),message=draft.answer;
+  const intent=classify(text,language);
+  let message=draft.answer;
   if(intent==="skip")return {action:"skip"};
   if(channel==="dm")return eligibleConversation?{intent,action:"dm-draft",message}:{action:"review"};
+  // Recompute the same safe, exact acknowledgement for a legacy cached draft.
+  if(intent==="positive"&&chineseAcknowledgement(text))return {intent,action:"public-draft",message:chineseAcknowledgement(text)};
+  // Guard at send-plan time, including cached drafts created before this change.
+  // An unanswerable public question is not evidence that the app malfunctioned.
+  if(draft.status==="self-service-draft"&&genericClarification.has(draft.reason)){
+    const normalized=typeof text==="string"?normalize(text):"";
+    if(draft.operatorNotification?.category==="price-objection")message=copy.pricing;
+    else if(!appSurface.test(normalized)||!failureReport.test(normalized))return {intent,action:"review"};
+  }
   // Ordinary questions receive the actual answer where the user asked them.
   const appRelated=["download","install"].includes(intent)||!!draft.operatorNotification;
   if(appRelated&&metaPlatforms.has(platform)&&eligiblePrivateReply)return {intent,action:"private-then-public-draft",privateMessage:message,publicAfterVerifiedPrivate:copy.ack,publicFallback:platform==="facebook"&&!draft.operatorNotification?message:copy.fallback};
