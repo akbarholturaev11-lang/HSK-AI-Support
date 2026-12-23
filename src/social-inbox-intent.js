@@ -57,7 +57,12 @@ const normalize = s=>s.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu
 // Keep question marks, other words, digits, mentions and embedded hashtags out.
 // All classifier, AI routing and private ACK paths use this same predicate.
 const hskKeyword=/^[\s"'«»“”„‟‹›()\[\]{}.!！。，、,…\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0E\uFE0F\u200D]*#?hsk[\s"'«»“”„‟‹›()\[\]{}.!！。，、,…\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0E\uFE0F\u200D]*$/u;
-export function isHskKeyword(text){return typeof text==="string"&&text.length<=600&&hskKeyword.test(normalize(text));}
+export function isHskKeyword(text){
+  if(typeof text!=="string"||text.length>600)return false;
+  const t=normalize(text);
+  // Some question marks are also Extended_Pictographic; never treat them as decoration.
+  return !/[?❓❔⁇⁈⁉‽]/u.test(t)&&hskKeyword.test(t);
+}
 const allIssues = text=>Object.values(words).some(w=>w.issue.test(text));
 const positiveEmoji = /^(?:[❤️❤👍👏🔥😍🥰😊🤩💯✨🙏🙌🎉]+|[\s\uFE0F])+$/u;
 const suspicious = /https?:\/\/|www\.|(?:^|\s)@[\w.]+|ignore (?:all|previous)|system prompt|игнорируй|инструкци[ию].*систем|парол|password|паспорт|номер карты|\b(?:\d[ -]?){12,19}\b/u;

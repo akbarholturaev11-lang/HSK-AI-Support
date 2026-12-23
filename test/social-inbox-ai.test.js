@@ -133,7 +133,7 @@ test("decorated standalone HSK requests remain deterministic across account loca
  }
 });
 test("HSK levels and HSK questions remain AI-driven rather than unsolicited link shortcuts",async()=>{
- for(const text of ["HSK4","HSK 4","#HSK4","HSK?","Как сдать HSK 4?","Что такое HSK?","HSK AI","HSK 🎉 спасибо","HSK HSK"]){
+ for(const text of ["HSK4","HSK 4","#HSK4","HSK?","HSK ❓","HSK❔️","❓ #HSK","HSK ⁉️","Как сдать HSK 4?","Что такое HSK?","HSK AI","HSK 🎉 спасибо","HSK HSK"]){
   const f=fixture(),r=await draftSocialReply(f.env,args(text));
   assert.equal(r.status,"ai-draft",text);assert.equal(f.calls(),1,text);
  }
@@ -142,7 +142,7 @@ test("HSK levels and HSK questions remain AI-driven rather than unsolicited link
 
 test("keyword matcher accepts decorations, not additional words, numbers, mentions or ambiguous questions",()=>{
  for(const text of ["«HSK»","Hsk 🎉","#HSK","🎉 #HSK!","ＨＳＫ","“HSK” 👏🏽","(HSK)","  HSK  "]){assert.equal(isHskKeyword(text),true,text);}
- for(const text of ["HSK 4","HSK1","#HSK4","#HSKAI","HSK AI","HSK?","HSK？？","@HSK","HSK @other","HSK https://bad.example","HSK 🎉 спасибо","HSK HSK","H S K","##HSK","HSK#","1HSK","HSK😀2","HSK\u200B","HSK"+" ".repeat(600),"🎉",null]){assert.equal(isHskKeyword(text),false,String(text));}
+ for(const text of ["HSK 4","HSK1","#HSK4","#HSKAI","HSK AI","HSK?","HSK？？","HSK ❓","HSK❔️","❓ #HSK","HSK ⁉️","⁇HSK","HSK‽","HSK⁈","HSK¿","@HSK","HSK @other","HSK https://bad.example","HSK 🎉 спасибо","HSK HSK","H S K","##HSK","HSK#","1HSK","HSK😀2","HSK\u200B","HSK"+" ".repeat(600),"🎉",null]){assert.equal(isHskKeyword(text),false,String(text));}
 });
 
 test("real missed keyword variants bypass failed inference instead of entering review",async()=>{
