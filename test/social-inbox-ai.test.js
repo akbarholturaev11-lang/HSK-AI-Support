@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {draftSocialReply,reserveSocialAi} from "../src/social-inbox-ai.js";
+import {isHskKeyword} from "../src/social-inbox-intent.js";
 const now=Date.parse("2026-12-10T12:00:00Z"),secret="test-only-secret-32-bytes-minimum";
 const proof={verified:true,freePlanHardLimitVerified:true,accountWideComplete:true,modelCostUpperBoundVerified:true,day:"2026-12-10",checkedAt:now,usedNeurons:0,maxNeuronsPerCall:100,socialDailyNeurons:2000,telegramReserveNeurons:3000,maxCalls:20};
 const event={accountId:"a",subjectId:"p",eventId:"c",platform:"instagram",language:"ru",channel:"comment"};
@@ -117,4 +118,38 @@ test("addressed public question gets honest clarification if inference and facts
  const f=fixture();f.env.OPENROUTER_API_KEY="test";f.env.KB.get=async()=>null;
  const r=await draftSocialReply(f.env,args("А если нет интернета?",{proof:undefined}));
  assert.equal(r.status,"self-service-draft");assert.equal(r.reason,"clarification-needed");assert.match(r.answer,/Уточните/);
+});
+
+test("decorated standalone HSK requests remain deterministic across account locales and skip AI",async()=>{
+ for(const language of ["ru","tg","uz"]){
+  for(const text of ["HSK","hSk","«HSK»","Hsk 🎉","#HSK","🎉 #HSK!","ＨＳＫ","“HSK” 👏🏽"]){
+   const f=fixture(),r=await draftSocialReply(f.env,args(text,{context:{event:{...event,language},text}}));
+   assert.equal(r.status,"template",language+": "+text);
+   assert.equal(r.language,language);
+   assert.equal(r.plan.action,"private-then-public-draft");
+   assert.equal(f.calls(),0,text+" must never invoke AI");
+   assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_ai_budget").get().n,0);
+  }
+ }
+});
+test("HSK levels and HSK questions remain AI-driven rather than unsolicited link shortcuts",async()=>{
+ for(const text of ["HSK4","HSK 4","#HSK4","HSK?","Как сдать HSK 4?","Что такое HSK?","HSK AI","HSK 🎉 спасибо","HSK HSK"]){
+  const f=fixture(),r=await draftSocialReply(f.env,args(text));
+  assert.equal(r.status,"ai-draft",text);assert.equal(f.calls(),1,text);
+ }
+});
+
+
+test("keyword matcher accepts decorations, not additional words, numbers, mentions or ambiguous questions",()=>{
+ for(const text of ["«HSK»","Hsk 🎉","#HSK","🎉 #HSK!","ＨＳＫ","“HSK” 👏🏽","(HSK)","  HSK  "]){assert.equal(isHskKeyword(text),true,text);}
+ for(const text of ["HSK 4","HSK1","#HSK4","#HSKAI","HSK AI","HSK?","HSK？？","@HSK","HSK @other","HSK https://bad.example","HSK 🎉 спасибо","HSK HSK","H S K","##HSK","HSK#","1HSK","HSK😀2","HSK\u200B","HSK"+" ".repeat(600),"🎉",null]){assert.equal(isHskKeyword(text),false,String(text));}
+});
+
+test("real missed keyword variants bypass failed inference instead of entering review",async()=>{
+ for(const text of ["«HSK»","Hsk 🎉"]){
+  const f=fixture();f.env.OPENROUTER_API_KEY="fake";f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";
+  let backupCalls=0;f.env.AI.run=async()=>{throw Error("reproduce provider refusal")};
+  const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,platform:"youtube"},text},eligiblePrivateReply:false,fetcher:async()=>{backupCalls++;return {ok:false,status:503};}}));
+  assert.equal(r.status,"template");assert.equal(r.plan.action,"public-draft");assert.equal(r.plan.message,"Ссылка для скачивания HSK AI — в профиле.");assert.equal(backupCalls,0);
+ }
 });

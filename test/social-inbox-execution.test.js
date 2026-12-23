@@ -30,7 +30,7 @@ function fixture(text="HSK",platform="instagram",selectedRoute){
       if(url.pathname.endsWith("/private-replies")){outgoing.push({id:"dm-"+event.eventId,accountId:route.accountId,platform,conversationId:cid,direction:"outgoing",message:body.text,createdAt:new Date(now).toISOString(),deliveryStatus:"sent"});return reply({messageId:"dm-"+event.eventId,platform},201);}
       return reply({id:route.accountId+":post:r",platformCommentId:"r",platform,isReply:true},201);
     }
-    if(url.pathname.startsWith("/v1/inbox/comments/"))return reply({meta:{accountId:route.accountId,postId:"post",platform},pagination:{hasMore:false},comments:[{id:"comment",platform,replyCount:1,replies:[{id:"r",platform,from:{isOwner:true},isHidden:false,message:writes.at(-1).body.message,createdTime:new Date(now).toISOString()}]}]});
+    if(url.pathname.startsWith("/v1/inbox/comments/"))return reply({meta:{accountId:route.accountId,postId:"post",platform},pagination:{hasMore:false},comments:[{id:event.eventId,platform,replyCount:1,replies:[{id:"r-"+event.eventId,platform,from:{isOwner:true},isHidden:false,message:writes.at(-1).body.message,createdTime:new Date(now).toISOString()}]}]});
     if(url.pathname.endsWith("/messages"))return reply(page(outgoing,{sortApplied:"sent-desc"}));
     if(url.pathname.endsWith("/conversations"))return reply(page([{id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"}],{meta:{accountsQueried:1,accountsFailed:0,failedAccounts:[]}}));
     if(url.pathname.endsWith("/"+cid))return reply({id:cid,accountId:route.accountId,platform,participantId:recipientId,status:"active"});
@@ -292,4 +292,32 @@ test("TikTok customer follow-up receives a substantive public answer at its own 
  const result=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
  assert.equal(result.status,"verified-sent");assert.equal(f.writes.length,1);assert.match(f.writes[0].body.message,/Pro/);
  await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,1);
+});
+
+test("YouTube decorated standalone HSK uses the exact public link guidance, each new comment ID once",async()=>{
+ const yt=ROUTES.find(r=>r.platform==="youtube"&&r.language==="ru"),f=fixture("Hsk","youtube",yt);
+ let n=0;
+ for(const text of ["Hsk","«HSK»","Hsk 🎉","#HSK"]){
+  const id=n===0?"comment":"comment-"+n;
+  f.setCommentId(id);f.parent.message=text;
+  const current={...locator,eventId:id};
+  const initial=await readExact({route:yt,locator:current,key,now,fetcher:f.args.fetcher,observeHuman:true});
+  assert.equal(initial.status,"exact-candidate");assert.equal(initial.context.recipientId,recipientId);
+  const r=await executeExactCandidate(f.env,{...f.args,locator:current,initial});
+  assert.equal(r.status,"verified-sent",text);
+  const last=f.writes.at(-1);assert.equal(last.body.commentId,id);assert.equal(last.body.message,"Ссылка для скачивания HSK AI — в профиле.");
+  await executeExactCandidate(f.env,{...f.args,locator:current,initial});
+  assert.equal(f.writes.length,++n);
+ }
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events WHERE action='comment-public' AND status='verified-sent'").get().n,4);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events WHERE action='comment-private'").get().n,0);
+});
+test("decorated keyword uses verified private ACK and preserves uncertain-send recovery on Instagram",async()=>{
+ const f=fixture("«HSK» 🎉"),initial=await f.initial();
+ const blockedPublic=async(c,o)=>{const p=await f.args.readPolicy(c,o);return {...p,gates:{...p.gates,publicBudgetVerified:o.action!=="comment-public"}};};
+ const first=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:blockedPublic});
+ assert.equal(first.privateStatus,"verified-sent");assert.equal(first.pendingAck,true);assert.equal(f.writes.length,1);
+ const second=await executeExactCandidate(f.env,{...f.args,initial});
+ assert.equal(second.publicStatus,"verified-sent");assert.equal(f.writes.at(-1).body.text,"Отправили ссылку в личные сообщения!");
+ await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,2);
 });

@@ -1,6 +1,6 @@
 // Recover a verified private ACK or a definitive HSK non-send fallback; never replay a private POST.
 import {eventIdentity} from "./social-inbox-send.js";
-import {verifiedPrivateAck,publicDownloadGuidance} from "./social-inbox-intent.js";
+import {verifiedPrivateAck,publicDownloadGuidance,isHskKeyword} from "./social-inbox-intent.js";
 const enc=new TextEncoder();
 const keywordCopy=Object.freeze({
   ru:{ack:"Отправили ссылку в личные сообщения!",failure:"Не смогли отправить личное сообщение. Ссылку также можно найти в профиле.",public:"Ссылка для скачивания HSK AI — в профиле."},
@@ -8,7 +8,7 @@ const keywordCopy=Object.freeze({
   uz:{ack:"Havolani shaxsiy xabarga yubordik!",failure:"Shaxsiy xabar yubora olmadik. Havolani profildan ham olishingiz mumkin.",public:"HSK AI ilovasini yuklab olish havolasi profilda."}
 });
 export function hskCommentCopy(context){
-  if(context?.event?.channel!=="comment"||typeof context.text!=="string"||context.text.normalize("NFKC").trim().toLowerCase()!=="hsk"||!Object.hasOwn(keywordCopy,context.event.language))return null;
+  if(context?.event?.channel!=="comment"||!isHskKeyword(context.text)||!Object.hasOwn(keywordCopy,context.event.language))return null;
   const copy=keywordCopy[context.event.language];
   return {...copy,public:publicDownloadGuidance(context.event.language,context.event.platform)??copy.public};
 }

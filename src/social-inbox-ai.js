@@ -5,7 +5,7 @@ import {sanitizeConversationText,CONTEXT_MESSAGES} from "./conversation.js";
 import {generateSocialSupportDraft} from "./ai.js";
 import {detectReplyLanguage,isObviouslyWrongLanguage,conversationalFallback,isConversationalTurn} from "./language.js";
 import {createKnowledgeSearch,readKnowledgeTopics,knowledgeEvidenceFacts} from "./knowledge.js";
-import {classify,planReply} from "./social-inbox-intent.js";
+import {classify,planReply,isHskKeyword} from "./social-inbox-intent.js";
 import {eventIdentity} from "./social-inbox-send.js";
 import {isApprovedLinkResponse} from "./links.js";
 const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
@@ -132,7 +132,8 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   }
   // "Рахмат" is shared informal Tajik/Uzbek. Keep the account locale for
   // ambiguous one-word acknowledgements instead of guessing the wrong script.
-  const lang=/^(?:рахмат|rahmat|raxmat|салом|salom)[\s!?.…]*$/iu.test(text.trim())?supportLang(event.language):detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
+  const keyword=isHskKeyword(text);
+  const lang=keyword||/^(?:рахмат|rahmat|raxmat|салом|salom)[\s!?.…]*$/iu.test(text.trim())?supportLang(event.language):detectReplyLanguage(supportLang(event.language),text),language=socialLang(lang);
   if(sensitive.test(text))return blocked("unsafe-input");
   const conversational=conversationalFallback(text,lang);
   if(privateRecord.test(text)||requiresHumanVerification(text))return safeFallback(language,"private","private-record-unavailable");
@@ -143,7 +144,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
   const backup=typeof env?.OPENROUTER_API_KEY==="string"&&!!env.OPENROUTER_API_KEY.trim();
   let aiFailure=null;
   // Keep an exact link keyword deterministic, but normal questions use AI first.
-  if(text.trim().toLowerCase()!=="hsk"&&env?.SOCIAL_INBOX_AI_DRAFT_ENABLED==="true"&&(primary||backup)&&env.KB?.get){
+  if(!keyword&&env?.SOCIAL_INBOX_AI_DRAFT_ENABLED==="true"&&(primary||backup)&&env.KB?.get){
     const history=Array.isArray(context.history)?context.history.slice(-CONTEXT_MESSAGES).flatMap(m=>{
       if(!["user","assistant"].includes(m.role)||typeof m.content!=="string"||sensitive.test(m.content)||privateRecord.test(m.content)||requiresHumanVerification(m.content))return [];
       const content=sanitizeConversationText(m.content);return content?[{role:m.role,content}]:[];
@@ -218,7 +219,7 @@ async function draftCore(env,{context,link,proof,now=Date.now(),secret,eligibleC
     }
   }
   // Only unambiguous keyword and praise bypass AI. Product objections and questions get shared Support facts.
-  if(text.trim().toLowerCase()==="hsk"||intent==="positive"||(["download","install"].includes(intent)&&!metered)){
+  if(keyword||intent==="positive"||(["download","install"].includes(intent)&&!metered)){
     const plan=planReply({text,language,platform:event.platform,channel:event.channel,link,eligibleConversation,eligiblePrivateReply,contextComplete:true,replyStatus:"candidate"});
     return {status:"template",language,plan};
   }

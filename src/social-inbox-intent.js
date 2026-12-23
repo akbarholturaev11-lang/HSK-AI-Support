@@ -53,6 +53,11 @@ const words={
   },
 };
 const normalize = s=>s.normalize("NFKC").toLowerCase().replace(/[‘’ʻʼ`]/gu,"'").trim();
+// A link request is the standalone CTA, optionally surrounded by decoration.
+// Keep question marks, other words, digits, mentions and embedded hashtags out.
+// All classifier, AI routing and private ACK paths use this same predicate.
+const hskKeyword=/^[\s"'«»“”„‟‹›()\[\]{}.!！。，、,…\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0E\uFE0F\u200D]*#?hsk[\s"'«»“”„‟‹›()\[\]{}.!！。，、,…\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0E\uFE0F\u200D]*$/u;
+export function isHskKeyword(text){return typeof text==="string"&&text.length<=600&&hskKeyword.test(normalize(text));}
 const allIssues = text=>Object.values(words).some(w=>w.issue.test(text));
 const positiveEmoji = /^(?:[❤️❤👍👏🔥😍🥰😊🤩💯✨🙏🙌🎉]+|[\s\uFE0F])+$/u;
 const suspicious = /https?:\/\/|www\.|(?:^|\s)@[\w.]+|ignore (?:all|previous)|system prompt|игнорируй|инструкци[ию].*систем|парол|password|паспорт|номер карты|\b(?:\d[ -]?){12,19}\b/u;
@@ -63,7 +68,7 @@ export function classify(text,language){
   const t=normalize(text), w=words[language];
   if(!t) return "skip";
   if(t.length>600||suspicious.test(t)||allIssues(t)) return "review";
-  if(t==="hsk") return "download";
+  if(isHskKeyword(t)) return "download";
   // Never interpret an HSK level or an educational question as a product request solely from HSK.
   if(w.app.test(t)){
     if(w.pricing.test(t)) return "pricing";
