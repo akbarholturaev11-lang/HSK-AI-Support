@@ -1,3 +1,7 @@
+import {exportDailyFeedback} from "./social-inbox-feedback.js";
+import {createSocialPolicyReader} from "./social-inbox-policy.js";
+import {drainPendingReads,runSocialReadCron} from "./social-inbox-read-runner.js";
+import {handleSocialWebhook} from "./social-inbox-webhook.js";
 import { parseStartCommand, parseStartPayload, telegramLanguage, escapeHtml, limitText, dayKey, isClose, shouldAvoidAi, requiresHumanVerification, isUiFeedback, isExplicitScreenshotError } from "./logic.js";
 import { COPY, explicitFaq } from "./content.js";
 import { generateSupportAnswer, AI_NO_FACTS } from "./ai.js";
@@ -289,7 +293,7 @@ async function telegramImage(env, message) {
 }
 
 async function askAi(env, userId, lang, input, imageDataUrl = null) {
-  if (!env.AI && !(env.AI_API_KEY && env.AI_MODEL)) return null;
+  if (!env.AI && !(env.AI_API_KEY && env.AI_MODEL) && (!env.OPENROUTER_API_KEY||imageDataUrl)) return null;
   await showTyping(env,userId);
   const typingTimer=setInterval(()=>{void showTyping(env,userId);},4000);
   try {
@@ -695,8 +699,9 @@ async function routeUpdate(env, update) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length),{onAccepted:(delay=0)=>{if(env.SOCIAL_INBOX_READ_ENABLED==="true"&&ctx?.waitUntil)ctx.waitUntil((async()=>{if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));return drainPendingReads(env,{operatorTelegram:(method,params)=>telegram(env,method,params),readPolicy:createSocialPolicyReader(env)});})().catch(()=>{}));}});
     if (request.method === "GET" && url.pathname === "/health") return ok();
     if (request.method === "GET" && url.pathname === "/activate") {
       try {
@@ -775,6 +780,7 @@ export default {
       } catch {
         // Rolling back to pre-migration D1 must not block webhook maintenance.
       }
+      if(env.SOCIAL_INBOX_READ_ENABLED==="true")try{await runSocialReadCron(env,{scheduledTime:controller.scheduledTime??Date.now(),operatorTelegram:(method,params)=>telegram(env,method,params),readPolicy:createSocialPolicyReader(env)});}catch{}
       return;
     }
     if (controller.cron === "0 3 * * *") {
@@ -789,6 +795,7 @@ export default {
         env.DB.prepare("DELETE FROM tickets WHERE updated_at < ?").bind(now - 90 * 86400),
         env.DB.prepare("DELETE FROM admin_links WHERE ticket_id NOT IN (SELECT id FROM tickets)")
       ]);
+      if(env.SOCIAL_INBOX_FEEDBACK_ENABLED==="true")await exportDailyFeedback(env,{now:controller.scheduledTime??Date.now()});
     }
   }
 };
