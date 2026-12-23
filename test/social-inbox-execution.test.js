@@ -312,7 +312,7 @@ test("YouTube decorated standalone HSK uses the exact public link guidance, each
  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events WHERE action='comment-public' AND status='verified-sent'").get().n,4);
  assert.equal(f.db.prepare("SELECT count(*) n FROM social_inbox_events WHERE action='comment-private'").get().n,0);
 });
-test("decorated keyword uses verified private ACK and preserves uncertain-send recovery on Instagram",async()=>{
+test("decorated keyword recovers verified private ACK without another DM on Instagram",async()=>{
  const f=fixture("«HSK» 🎉"),initial=await f.initial();
  const blockedPublic=async(c,o)=>{const p=await f.args.readPolicy(c,o);return {...p,gates:{...p.gates,publicBudgetVerified:o.action!=="comment-public"}};};
  const first=await executeExactCandidate(f.env,{...f.args,initial,readPolicy:blockedPublic});
@@ -320,4 +320,14 @@ test("decorated keyword uses verified private ACK and preserves uncertain-send r
  const second=await executeExactCandidate(f.env,{...f.args,initial});
  assert.equal(second.publicStatus,"verified-sent");assert.equal(f.writes.at(-1).body.text,"Отправили ссылку в личные сообщения!");
  await executeExactCandidate(f.env,{...f.args,initial});assert.equal(f.writes.length,2);
+});
+
+
+test("decorated keyword with an ambiguous private receipt uses only neutral guidance and never resends",async()=>{
+ const f=fixture("Hsk 🎉"),initial=await f.initial();
+ const fetcher=async(u,o)=>o.method==="GET"&&new URL(u).pathname.endsWith("/messages")?reply(page([],{sortApplied:"sent-desc"})):f.args.fetcher(u,o);
+ const r=await executeExactCandidate(f.env,{...f.args,initial,fetcher});
+ assert.equal(r.privateStatus,"uncertain");assert.equal(r.publicStatus,"verified-sent");
+ assert.equal(f.writes.length,2);assert.equal(f.writes[1].body.text,"Ссылка для скачивания HSK AI — в профиле.");
+ await executeExactCandidate(f.env,{...f.args,initial,fetcher});assert.equal(f.writes.length,2);
 });

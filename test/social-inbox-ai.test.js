@@ -148,8 +148,8 @@ test("keyword matcher accepts decorations, not additional words, numbers, mentio
 test("real missed keyword variants bypass failed inference instead of entering review",async()=>{
  for(const text of ["«HSK»","Hsk 🎉"]){
   const f=fixture();f.env.OPENROUTER_API_KEY="fake";f.env.SOCIAL_INBOX_CF_FREE_PLAN_CONFIRMED="true";
-  let backupCalls=0;f.env.AI.run=async()=>{throw Error("reproduce provider refusal")};
+  let primaryCalls=0,backupCalls=0;f.env.AI.run=async()=>{primaryCalls++;throw Error("reproduce provider refusal")};
   const r=await draftSocialReply(f.env,args(text,{context:{event:{...event,platform:"youtube"},text},eligiblePrivateReply:false,fetcher:async()=>{backupCalls++;return {ok:false,status:503};}}));
-  assert.equal(r.status,"template");assert.equal(r.plan.action,"public-draft");assert.equal(r.plan.message,"Ссылка для скачивания HSK AI — в профиле.");assert.equal(backupCalls,0);
+  assert.equal(r.status,"template");assert.equal(r.plan.action,"public-draft");assert.equal(r.plan.message,"Ссылка для скачивания HSK AI — в профиле.");assert.equal(primaryCalls,0);assert.equal(backupCalls,0);
  }
 });
