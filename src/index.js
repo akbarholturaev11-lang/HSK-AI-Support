@@ -1,3 +1,4 @@
+import {kantentWeekly} from './kantent-weekly-export.js';
 import {exportDailyFeedback} from "./social-inbox-feedback.js";
 import {createSocialPolicyReader} from "./social-inbox-policy.js";
 import {drainPendingReads,runSocialReadCron} from "./social-inbox-read-runner.js";
@@ -701,6 +702,7 @@ async function routeUpdate(env, update) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/internal/kantent/feedback/weekly") return kantentWeekly(request,env);
     if (url.pathname.startsWith("/social/webhook/")) return handleSocialWebhook(request,env,url.pathname.slice("/social/webhook/".length),{onAccepted:(delay=0)=>{if(env.SOCIAL_INBOX_READ_ENABLED==="true"&&ctx?.waitUntil)ctx.waitUntil((async()=>{if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));return drainPendingReads(env,{operatorTelegram:(method,params)=>telegram(env,method,params),readPolicy:createSocialPolicyReader(env)});})().catch(()=>{}));}});
     if (request.method === "GET" && url.pathname === "/health") return ok();
     if (request.method === "GET" && url.pathname === "/activate") {
